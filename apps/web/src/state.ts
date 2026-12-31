@@ -1,0 +1,207 @@
+import {
+  PRESET_SCENARIOS, analyzeLinkAndPlan, createSimulatedProbe, diffPlans, getVpsProfile,
+  inferProfileFromRemote, rankNodes, type HostProbeReport, type Locale, type VpsProfileId
+} from "@vps-smooth/core";
+import { sanitizePort } from "@vps-smooth/generator";
+import { readReports, snapshot, type Bootstrap } from "./reports.js";
+
+export const views = ["probe", "ssh", "server", "compare", "diff"] as const;
+export const files = {
+  applyScript: "apply.sh", rollbackScript: "rollback.sh",
+  sysctlConf: "99-vps-smooth.conf", auditPlanMarkdown: "audit-plan.md"
+};
+export type View = typeof views[number];
+export type Source = "preset" | "live" | "import" | "simulation";
+export type Operation = "probe" | "probe-many" | "inspect";
+const scenario = (id: string) => PRESET_SCENARIOS.find(p => p.id === id)!;
+const initial = scenario("oci-sanjose-arm-dualstack");
+const regions = scenario("oci-multi-region");
+const baseline = scenario("oci-before-after");
+
+function simulation(r: HostProbeReport) {
+  const preferred = r.preferredFamily === 6 ? r.ipv6 : r.ipv4;
+  const ms = (v: number) => Number(v.toFixed(2));
+  return {
+    rtt: ms(r.ipv4?.p50Ms ?? 60), jitter: ms(preferred?.jitterMs ?? 0),
+    loss: Number(((preferred?.lossRate ?? 0) * 100).toFixed(1)),
+    rtt6: r.ipv6?.p50Ms === undefined ? undefined : ms(r.ipv6.p50Ms),
+    mtu: Math.min(1500, Math.max(1280, r.pmtu?.mtu ?? 1500))
+  };
+}
+
+export function createState(local?: Bootstrap, locale: Locale = "zh") {
+  const state = {
+    local, locale, theme: "light" as "light" | "dark", view: "probe" as View,
+    source: "preset" as Source, preset: initial.id as string,
+    reports: [...initial.reports], index: 0, sim: simulation(initial.reports[0]!),
+    profile: initial.options.profileId!, bandwidth: initial.options.bandwidthMbps!, customBandwidth: false,
+    os: local?.defaultOs ?? initial.options.clientOs!,
+    alias: "", user: "", sshPort: 22, proxyJump: "", draft: undefined as string | undefined,
+    host: "", port: 22, count: 8, includePmtu: false, inspectTarget: "", targets: "",
+    busy: undefined as Operation | undefined,
+    hardenSsh: false, applyFirewall: true, ports: "", tab: "applyScript" as keyof typeof files,
+    query: "", severity: "all",
+    before: baseline.reports[0]!, after: baseline.reports[1]!
+  };
+  if (local?.preloadedReports.length) loadReports(state, local.preloadedReports, "import");
+  return state;
+}
+
+export type State = ReturnType<typeof createState>;
+export const active = (s: State) => s.reports[s.index]!;
+export const example = (s: State) => s.source === "preset" || s.source === "simulation";
+
+function syncTarget(s: State) {
+  const r = active(s);
+  s.draft = undefined;
+  s.alias = "";
+  s.sshPort = r.port;
+  s.inspectTarget = "";
+  s.sim = simulation(r);
+  s.host = example(s) ? "" : r.host;
+  s.port = r.port;
+  s.query = "";
+  s.severity = "all";
+}
+
+export function selectPreset(s: State, id: string) {
+  const preset = scenario(id);
+  if (!preset) return;
+  s.preset = id;
+  s.source = "preset";
+  s.reports = [...preset.reports];
+  s.index = 0;
+  s.profile = preset.options.profileId!;
+  s.os = s.local?.defaultOs ?? preset.options.clientOs ?? "linux";
+  s.bandwidth = preset.options.bandwidthMbps ?? getVpsProfile(s.profile).defaultBandwidthMbps;
+  s.customBandwidth = false;
+  s.user = "";
+  s.proxyJump = "";
+  syncTarget(s);
+}
+
+export function loadReports(s: State, reports: HostProbeReport[], source: "import" | "live") {
+  s.reports = [...reports];
+  s.index = 0;
+  s.source = source;
+  s.preset = "";
+  syncTarget(s);
+  if (active(s).remote) setProfile(s, inferProfileFromRemote(active(s).remote).id);
+}
+
+export function selectNode(s: State, index: number) {
+  if (!s.reports[index]) return;
+  s.index = index;
+  syncTarget(s);
+  if (!example(s) && active(s).remote) setProfile(s, inferProfileFromRemote(active(s).remote).id);
+}
+
+export function simulate(s: State, key: keyof State["sim"], value?: number) {
+  const old = active(s);
+  s.draft = undefined;
+  if (value !== undefined) s.sim[key] = value;
+  else if (key === "rtt6") s.sim.rtt6 = undefined;
+  else return;
+  const { rtt, jitter, loss, mtu, rtt6 } = s.sim;
+  s.reports[s.index] = createSimulatedProbe({
+    host: old.host, port: old.port, label: old.label, remote: old.remote, mtu,
+    rttMs: rtt, jitterMs: jitter, lossRate: loss / 100,
+    ipv6: rtt6 === undefined ? undefined : { rttMs: rtt6 },
+    sampleCount: Number.isInteger(loss) ? 100 : 1000
+  });
+  s.source = "simulation";
+}
+
+export function setProfile(s: State, id: VpsProfileId) {
+  const profile = getVpsProfile(id);
+  s.draft = undefined;
+  if (!s.customBandwidth) s.bandwidth = profile.defaultBandwidthMbps;
+  s.profile = id;
+  // A demo machine follows the selected hardware. Real inspection data always takes precedence.
+  if (s.preset) {
+    s.reports = s.reports.map(r => ({
+      ...r, remote: { ...r.remote, ramMb: profile.ramMb, arch: profile.arch, isOci: profile.vendor === "oci",
+        hasIptablesReject: profile.hasOciIptablesQuirk && r.remote?.hasIptablesReject }
+    }));
+  }
+}
+
+export function extraPorts(s: State) {
+  if (!s.applyFirewall || !s.ports.trim()) return [];
+  return s.ports.split(/[,，]/).map(part => {
+    if (!/^\d+$/.test(part.trim())) throw Error("Invalid port");
+    return sanitizePort(Number(part));
+  });
+}
+
+export function currentPlan(s: State) {
+  const plan = analyzeLinkAndPlan(active(s), {
+    profileId: s.profile, bandwidthMbps: s.bandwidth, clientOs: s.os,
+    sshAlias: s.alias || undefined, sshUser: s.user || undefined, proxyJump: s.proxyJump || undefined,
+    openPorts: s.view === "server" ? extraPorts(s) : []
+  });
+  // The client may connect via port forwarding. Preserve the observed server port for firewall rules.
+  plan.sshClient.port = s.sshPort;
+  return plan;
+}
+
+export function comparison(s: State) {
+  return s.reports.length > 1
+    ? rankNodes(s.reports, { profileId: s.profile, bandwidthMbps: s.bandwidth, clientOs: s.os })
+    : rankNodes(regions.reports, regions.options);
+}
+
+export function chooseRank(s: State, rank: number) {
+  const target = comparison(s).rankings.find(node => node.rank === rank)!;
+  if (s.reports.length === 1) selectPreset(s, regions.id);
+  selectNode(s, s.reports.indexOf(target.plan.probe));
+  s.view = "probe";
+}
+
+export function difference(s: State) {
+  return diffPlans(analyzeLinkAndPlan(s.before), analyzeLinkAndPlan(s.after));
+}
+
+function request(s: State, op: Operation) {
+  if (op === "probe-many") {
+    const targets = s.targets.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    if (!targets.length || targets.length > 12) throw Error("Expected 1–12 targets");
+    return { targets, count: s.count };
+  }
+  if (op === "inspect") {
+    const { host, port } = active(s);
+    const [user, target, extra] = s.inspectTarget.trim().split("@");
+    if (example(s) || !user || extra !== undefined ||
+        target?.replace(/^\[(.+)\]$/, "$1").toLowerCase() !== host.toLowerCase()) {
+      throw Error("Inspect the active report host");
+    }
+    return { user, host, port };
+  }
+  if (!s.host.trim()) throw Error("Missing target");
+  return { host: s.host.trim(), port: s.port, count: s.count, includePmtu: s.includePmtu, family: "both" };
+}
+
+export async function runLocal(s: State, op: Operation) {
+  if (!s.local || s.busy) throw Error("Unavailable");
+  const body = JSON.stringify(request(s, op));
+  const original = active(s);
+  s.busy = op;
+  try {
+    const response = await fetch(s.local.apiBase + "/api/" + op, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body
+    });
+    if (!response.ok) throw Error("Request failed");
+    const data = await response.json();
+    if (data.ok !== true || active(s) !== original) throw Error("Stale or failed operation");
+    if (op === "inspect") {
+      const remote = { ...original.remote, ...snapshot(data.snapshot) };
+      s.draft = undefined;
+      s.reports[s.index] = { ...original, remote };
+      if (remote.ramMb || remote.isOci !== undefined) setProfile(s, inferProfileFromRemote(remote).id);
+    } else {
+      loadReports(s, readReports(op === "probe" ? data.report : data.reports), "live");
+    }
+  } finally {
+    s.busy = undefined;
+  }
+}

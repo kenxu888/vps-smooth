@@ -1,1 +1,198 @@
+import {
+  formatPlanJson, formatPlanMarkdown, type ClientOs, type VpsProfileId
+} from "@vps-smooth/core";
+import { auditResults, findingResults } from "./audit.js";
+import { artifact, highlight, viewer } from "./config.js";
+import { modeText, render } from "./render.js";
+import { parseBootstrap, readReports } from "./reports.js";
+import {
+  chooseRank, createState, currentPlan, files, loadReports, runLocal, selectNode, selectPreset,
+  setProfile, simulate, type Operation, type View
+} from "./state.js";
+import { translate } from "./ui.js";
+
 export const WEB_VERSION = "0.1.0";
+
+function download(filename: string, content: string) {
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function mount(root: HTMLElement) {
+  const local = parseBootstrap(document.getElementById("vps-smooth-bootstrap")?.textContent);
+  const s = createState(local, document.documentElement.lang === "en" ? "en" : "zh");
+  const notice = document.getElementById("notice")!;
+  let timer: number;
+  function notify(zh: string, en: string) {
+    clearTimeout(timer);
+    notice.textContent = translate(s.locale)(zh, en);
+    timer = window.setTimeout(() => { notice.textContent = ""; }, 4000);
+  }
+
+  function draw() {
+    document.documentElement.lang = s.locale;
+    document.documentElement.dataset.theme = s.theme;
+    document.getElementById("mode")!.textContent = modeText(s);
+    root.innerHTML = render(s);
+  }
+
+  root.addEventListener("scroll", event => {
+    const editor = event.target;
+    if (!(editor instanceof HTMLTextAreaElement) || editor.name !== "editor") return;
+    const pre = root.querySelector("pre")!;
+    pre.scrollTop = editor.scrollTop;
+    pre.scrollLeft = editor.scrollLeft;
+  }, true);
+
+  async function importFile(file: File, destination: string) {
+    try {
+      const reports = readReports(JSON.parse((await file.text()).replace(/^\uFEFF/, "")));
+      if (destination === "before" || destination === "after") s[destination] = reports[0]!;
+      else loadReports(s, reports, "import");
+      draw();
+      notify("报告已导入", "Report imported");
+    } catch {
+      notify("无法读取，请选择有效的 probe.json", "Choose a valid probe.json file");
+    }
+  }
+
+  async function execute(op: Operation) {
+    const invalid = root.querySelector<HTMLInputElement>("input:invalid");
+    if (invalid) return invalid.reportValidity();
+    try {
+      const task = runLocal(s, op);
+      draw();
+      await task;
+      notify(op === "inspect" ? "只读校准已完成" : "实测完成", op === "inspect" ? "Calibration complete" : "Probe complete");
+    } catch {
+      if (op === "inspect") notify("请检查 user@host 与当前主机是否一致，以及 SSH 连接。", "Check user@host against the active host and verify SSH access.");
+      else notify("实测失败，请检查目标与本地服务。", "Probe failed. Check the targets and local service.");
+    } finally {
+      draw();
+    }
+  }
+
+  root.addEventListener("click", async event => {
+    const button = (event.target as Element).closest("button");
+    if (!button) return;
+    const { view, os, profile, tab, action } = button.dataset;
+    if (view) s.view = view as View;
+    if (profile) setProfile(s, profile as VpsProfileId);
+    if (tab) s.tab = tab as keyof typeof files;
+    if (os) {
+      s.os = os as ClientOs;
+      s.draft = undefined;
+    }
+    switch (action) {
+      case "theme": s.theme = s.theme === "light" ? "dark" : "light"; break;
+      case "locale": s.locale = s.locale === "zh" ? "en" : "zh"; break;
+      case "reset": selectPreset(s, s.preset || createState().preset); break;
+      case "reset-diff": {
+        const defaults = createState();
+        s.before = defaults.before;
+        s.after = defaults.after;
+        break;
+      }
+      case "restore": s.draft = undefined; break;
+      case "probe": case "probe-many": case "inspect": return execute(action);
+      case "markdown": return download("plan.md", formatPlanMarkdown(currentPlan(s), s.locale));
+      case "json": return download("plan.json", formatPlanJson(currentPlan(s)));
+      case "copy": case "download": {
+        const file = artifact(s);
+        if (file.safety && !file.safety.passed) return;
+        if (action === "download") return download(file.name, file.content);
+        try {
+          await navigator.clipboard.writeText(file.content);
+          notify("已复制到剪贴板", "Copied to clipboard");
+        } catch {
+          notify("无法访问剪贴板，请手动复制。", "Clipboard unavailable. Select and copy manually.");
+        }
+        return;
+      }
+      default:
+        if (action?.startsWith("choose-")) chooseRank(s, Number(action.slice(7)));
+    }
+    draw();
+    if (view || action?.startsWith("choose-")) window.scrollTo(0, 0);
+  });
+
+  root.addEventListener("change", event => {
+    const input = event.target;
+    if (input instanceof HTMLSelectElement) {
+      switch (input.name) {
+        case "preset": selectPreset(s, input.value); break;
+        case "profile": setProfile(s, input.value as VpsProfileId); break;
+        case "node": selectNode(s, Number(input.value)); break;
+        case "severity": s.severity = input.value; break;
+      }
+      draw();
+    }
+    if (!(input instanceof HTMLInputElement)) return;
+    if (input.files?.[0]) {
+      void importFile(input.files[0], input.name);
+      input.value = "";
+    }
+    if (input.type === "checkbox") {
+      if (input.name === "hardenSsh" || input.name === "applyFirewall" || input.name === "includePmtu") {
+        s[input.name] = input.checked;
+        draw();
+      }
+    }
+    if (input.type === "number" && !input.validity.valid) {
+      notify("数值超出范围，已恢复上一次有效值。", "Out of range. Restored the last valid value.");
+      draw();
+    }
+  });
+
+  root.addEventListener("input", event => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return;
+    const { name, value } = input;
+    if (!input.validity.valid) return;
+    switch (name) {
+      case "query":
+        s.query = value;
+        root.querySelector("#findings")!.innerHTML = findingResults(s);
+        return;
+      case "host": case "targets": case "inspectTarget": s[name] = value; return;
+      case "count": case "port": s[name] = Number(value); return;
+      case "editor":
+        s.draft = value;
+        root.querySelector("pre code")!.innerHTML = highlight(value) + "\n";
+        return;
+      case "alias": case "user": case "proxyJump": case "ports":
+        s[name] = value;
+        break;
+      case "sshPort": s.sshPort = Number(value); break;
+      case "rtt": case "rtt6": case "jitter": case "loss": case "mtu": case "bandwidth":
+        if (name === "bandwidth") {
+          s.bandwidth = Number(value);
+          s.customBandwidth = true;
+          s.draft = undefined;
+        } else simulate(s, name, value === "" ? undefined : Number(value));
+        root.querySelector("#audit-results")!.innerHTML = auditResults(s);
+        return;
+      default: return;
+    }
+    if (s.view === "ssh") s.draft = undefined;
+    root.querySelector("#viewer")!.innerHTML = viewer(s);
+  });
+
+  for (const type of ["dragover", "dragleave", "drop"]) {
+    root.addEventListener(type, event => {
+      const drop = (event.target as Element).closest<HTMLElement>("[data-drop]");
+      if (!drop) return;
+      event.preventDefault();
+      drop.classList.toggle("over", type === "dragover");
+      const file = (event as DragEvent).dataTransfer?.files[0];
+      if (file && type === "drop") void importFile(file, drop.dataset.drop!);
+    });
+  }
+  draw();
+}
+
+if (typeof document !== "undefined") mount(document.getElementById("app")!);
