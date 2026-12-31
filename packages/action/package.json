@@ -20,5 +20,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json && node scripts/bundle.mjs",
     "test": "vitest run --configLoader native"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }
