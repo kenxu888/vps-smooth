@@ -5,26 +5,59 @@ branding:
   color: blue
 inputs:
   files:
-    description: Comma or newline separated probe JSON, SSH config, or sysctl files
+    description: Comma or newline separated files or directories to audit, discovered automatically when omitted
     required: false
+  profile:
+    description: VPS profile for probe and sysctl checks
+    required: false
+    default: 'oci-amd-micro'
+  client-os:
+    description: SSH client operating system (linux, macos, windows)
+    required: false
+    default: 'linux'
   locale:
-    description: Report locale (zh or en)
+    description: Report language (en or zh)
     required: false
-    default: en
+    default: 'en'
   fail-on:
-    description: Minimum finding severity that fails the workflow (error, warning, info, none)
+    description: Minimum severity that fails the check (error, warning, info, none)
     required: false
-    default: error
+    default: 'error'
+  write-summary:
+    description: Append the Markdown report to the GitHub job summary
+    required: false
+    default: 'true'
+  annotate:
+    description: Emit GitHub annotations for errors and warnings
+    required: false
+    default: 'true'
+  comment-pr:
+    description: Create or update a report comment on the pull request
+    required: false
+    default: 'false'
+  github-token:
+    description: GitHub token with permission to write pull request comments
+    required: false
   working-directory:
-    description: Optional base directory inside the workspace
+    description: Base directory for files and discovery inside GITHUB_WORKSPACE
     required: false
 outputs:
   score:
-    description: Health score from 0 to 100
+    description: Rounded mean of audited file scores from 0 to 100
   grade:
-    description: Grade from A to F
+    description: Overall grade (A, B, C, D or F)
+  error-count:
+    description: Number of errors
+  warning-count:
+    description: Number of warnings
+  info-count:
+    description: Number of informational findings
   passed:
-    description: Whether fail-on check passed
+    description: Whether the audit passed the fail-on threshold
+  report-json-path:
+    description: Absolute path to the JSON report
+  report-markdown-path:
+    description: Absolute path to the Markdown report
 runs:
   using: node20
   main: packages/action/dist/action.cjs
