@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+packages/*/dist/
+!packages/action/dist/
+packages/action/dist/*
+!packages/action/dist/action.cjs
+apps/*/dist/
+.vps-smooth-tmp/

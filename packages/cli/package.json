@@ -1,0 +1,28 @@
+{
+  "name": "@vps-smooth/cli",
+  "version": "0.1.0",
+  "description": "Zero-dependency CLI and local loopback Liquid Glass live-probe workbench for VPS Smooth",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "vps-smooth": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@vps-smooth/core": "0.1.0",
+    "@vps-smooth/probe": "0.1.0",
+    "@vps-smooth/generator": "0.1.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --configLoader native"
+  }
+}

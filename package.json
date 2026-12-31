@@ -1,0 +1,36 @@
+{
+  "name": "vps-smooth",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency pre-SSH network prober, Oracle Cloud (OCI) & Linux VPS adaptive BDP/BBR/MTU tuner, tailored SSH config & rollbackable script generator, and Liquid Glass workbench",
+  "license": "MIT",
+  "homepage": "https://kenxu888.github.io/vps-smooth/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kenxu888/vps-smooth.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kenxu888/vps-smooth/issues"
+  },
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:libs": "npm run -w @vps-smooth/core build && npm run -w @vps-smooth/probe build && npm run -w @vps-smooth/generator build",
+    "build": "npm run build:libs && npm run --workspaces --if-present build",
+    "typecheck": "npm run build:libs && npm run --workspaces --if-present typecheck",
+    "test": "npm run build:libs && npm run --workspaces --if-present test",
+    "check:bundle": "npm run build:libs && npm run -w @vps-smooth/action build && git diff --exit-code packages/action/dist/action.cjs",
+    "build:standalone": "node scripts/build-standalone.mjs",
+    "package:portable": "node scripts/package-release.mjs --target portable",
+    "package:sea": "node scripts/package-release.mjs --target sea",
+    "test:release": "node scripts/run-release-tests.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}
