@@ -1,7 +1,7 @@
 {
   "name": "@vps-smooth/generator",
   "version": "1.0.0",
-  "description": "Zero-dependency tailored ~/.ssh/config generator and idempotent, lockout-safe, rollbackable OCI/Linux server optimization script generator",
+  "description": "Portable SSH config, VPS and OpenWrt/Linux router apply and rollback scripts, and dual-sync audit plans",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

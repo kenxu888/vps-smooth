@@ -1,4 +1,4 @@
-import { getVpsProfile, type OptimizationPlan } from "@vps-smooth/core";
+import { getRouterProfile, getVpsProfile, type DualSyncPlan, type Locale, type OptimizationPlan } from "@vps-smooth/core";
 import { firewallChanges } from "./firewall.js";
 import { GENERATOR_VERSION, linkLine, measurement, ramLimit, singleLine, translate } from "./format.js";
 import { sanitizeAlias } from "./sanitize.js";
@@ -8,6 +8,114 @@ import { sysctlEntry } from "./sysctl.js";
 function cell(value: string): string {
   return singleLine(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
     .replace(/[\\|`*_[\]]/g, "\\$&");
+}
+
+function tuningTable({ vps, router, alignment: a }: Pick<DualSyncPlan, "vps" | "router" | "alignment">, locale?: Locale): string[] {
+  const t = translate(locale);
+  const setting = (key: string) => (vps ?? router)?.sysctl.find(p => p.key === key)?.value;
+  const wan = router?.snapshot.wanMtu;
+  const validWan = wan && Number.isInteger(wan) && wan >= 68 && wan <= 65535 ? wan : undefined;
+  const measured = vps?.probe.pmtu?.status === "measured" && vps.probe.pmtu.mtu;
+  const mtu = a?.effectiveMtu ?? vps?.summary.effectiveMtu ?? validWan ?? "—";
+  const path = ["MTU " + mtu + (vps && !measured && !validWan ? t(" (assumed)", "（估算）") : "")];
+  const timers: string[] = [];
+  if (vps) {
+    path.push("VPS `tcp_mtu_probing=" + (a?.vpsMtuProbing ?? setting("net.ipv4.tcp_mtu_probing")) + "`");
+    timers.push(
+      "SSH `ServerAliveInterval` " + (a?.sshServerAliveSec ?? vps.sshClient.serverAliveInterval) + " s × " + vps.sshClient.serverAliveCountMax,
+      "VPS `tcp_keepalive_time` " + (a?.vpsKeepaliveSec ?? setting("net.ipv4.tcp_keepalive_time")) + " s"
+    );
+  }
+  if (router) {
+    const clamp = a?.routerMtuFix ?? (router.snapshot.mtuFixEnabled || router.uciChanges.some(c => c.option === "mtu_fix" && c.value === "1"));
+    path.push(t("MSS clamping", "MSS 钳制") + " " + (clamp ? t("enabled or planned", "已启用或计划启用") : t("verify on router", "请在路由器上核实")));
+    timers.push(t("Router conntrack timeout", "路由器 conntrack 超时") + " " + (a?.routerConntrackTimeoutSec ?? router.conntrackTimeoutSec) + " s");
+  }
+  const snapshot = router?.snapshot ?? vps?.probe.remote;
+  const cc = a?.congestionPair ?? setting("net.ipv4.tcp_congestion_control") ?? snapshot?.congestionControl ?? "—";
+  const queue = a?.qdiscPair ?? setting("net.core.default_qdisc") ?? snapshot?.defaultQdisc ?? "—";
+  const code = (s: string) => "`" + singleLine(s).replaceAll("`", "′").replaceAll("|", "\\|") + "`";
+  return [
+    "",
+    "## " + (a ? t("Dual-sync alignment", "双端协同对齐") : t("Planned settings", "计划设置")),
+    "",
+    t("| Check | Settings |", "| 检查项 | 设置 |"),
+    "| --- | --- |",
+    "| MTU/MSS | " + path.join(" · ") + " |",
+    "| BBR + AQM | " + code(cc) + " · " + code(queue) + " |",
+    "| " + (a ? t("3-way KeepAlive", "三端保活") : t("KeepAlive", "保活")) + " | " + timers.join(" · ") + " |",
+    ...(a ? ["", cell(t(a.rationale, a.rationaleZh))] : [])
+  ];
+}
+
+export function generateDualAuditPlanMarkdown(dual: DualSyncPlan, options: { locale?: Locale } = {}): string {
+  const t = translate(options.locale);
+  const { mode, combinedScore, combinedGrade } = dual;
+  const vps = mode === "router-only" ? undefined : dual.vps;
+  const router = mode === "vps-only" ? undefined : dual.router;
+  const alignment = mode === "dual-sync" ? dual.alignment : undefined;
+  if (!["vps-only", "router-only", "dual-sync"].includes(mode) ||
+      (mode !== "router-only" && !vps) || (mode !== "vps-only" && !router) ||
+      (mode === "dual-sync" && !alignment)) {
+    throw new TypeError("Incomplete tuning plan for " + mode);
+  }
+
+  const lines = [
+    "# VPS Smooth v" + GENERATOR_VERSION + " · " + t("Coordinated audit plan", "协同审计方案"),
+    "",
+    t("Mode", "模式") + " `" + mode + "` · " + t("Score", "评分") + " " + combinedScore + "/100 (" + combinedGrade + ")",
+    ""
+  ];
+  if (vps) {
+    const profile = getVpsProfile(vps.profile.id);
+    lines.push("- VPS · " + t(profile.label, profile.labelZh) + " · SSH TCP " + vps.firewall.sshPort);
+  }
+  if (router) {
+    const profile = getRouterProfile(router.profile.id);
+    lines.push("- " + t("Router", "路由器") + " · " + t(profile.label, profile.labelZh) + " · " + profile.role);
+  }
+  lines.push(...tuningTable({ vps, router, alignment }, options.locale));
+
+  lines.push("", "## " + t("Safety boundaries", "安全边界"), "");
+  if (vps) lines.push("- " + cell(t(vps.firewall.neverFlushWarning, vps.firewall.neverFlushWarningZh)));
+  if (router) {
+    const boundaries = options.locale === "zh" ? router.safeBoundariesZh : router.safeBoundaries;
+    lines.push(...boundaries.map(boundary => "- " + cell(boundary)));
+  }
+  const steps = [t("Review the scripts and keep each SSH session open.", "检查脚本，保持各端的 SSH 会话。")];
+  if (vps) {
+    steps.push(t(
+      "On the VPS, run `sudo ./apply.sh`. Verify `sudo sshd -t` and a fresh SSH login before continuing.",
+      "在 VPS 上执行 `sudo ./apply.sh`，运行 `sudo sshd -t` 并确认新 SSH 连接成功后再继续。"
+    ));
+  }
+  if (router) {
+    steps.push(t(
+      "On the router as root, run `sh router-apply.sh`. Record the printed `VPS_SMOOTH_BACKUP_DIR` path under `/etc/vps-smooth-backup/`. Test a second SSH login and LAN forwarding.",
+      "在路由器上以 root 运行 `sh router-apply.sh`，记下 `/etc/vps-smooth-backup/` 下的 `VPS_SMOOTH_BACKUP_DIR`。测试第二个 SSH 连接及 LAN 转发。"
+    ));
+  }
+  if (alignment) steps.push(t(
+    "Recheck path MTU, MSS clamping, queues under load and an idle SSH session across both devices.",
+    "复测两端路径 MTU、MSS 钳制、负载下的队列表现和 SSH 空闲会话。"
+  ));
+  lines.push("", "## " + t("Apply and verify", "应用与验证"), "", ...steps.map((step, i) => (i + 1) + ". " + step));
+  lines.push("", "## " + t("Rollback", "回滚"), "");
+  if (router) {
+    if (router.uciChanges.length) lines.push("- " + t(
+      "Review any later UCI edits first. Rollback replaces the saved firewall and network files in full.",
+      "先核对备份后发生的 UCI 更改。回滚会整份恢复已备份的防火墙和网络配置文件。"
+    ));
+    lines.push("- " + t(
+      "On the router run `sh router-rollback.sh` as root. It uses `/etc/vps-smooth-backup/latest` unless given a backup directory. Check forwarding and SSH again.",
+      "在路由器以 root 运行 `sh router-rollback.sh`，默认使用 `/etc/vps-smooth-backup/latest`，也可传入备份目录。再次检查转发和 SSH。"
+    ));
+  }
+  if (vps) lines.push("- " + t(
+    "On the VPS run `sudo ./rollback.sh` and test a new SSH login.",
+    "在 VPS 上执行 `sudo ./rollback.sh` 并测试新的 SSH 连接。"
+  ));
+  return lines.join("\n") + "\n";
 }
 
 export function generateAuditPlanMarkdown(plan: OptimizationPlan, options: ApplyOptions = {}): string {
