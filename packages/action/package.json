@@ -1,7 +1,7 @@
 {
   "name": "@vps-smooth/action",
   "version": "1.0.0",
-  "description": "GitHub Action for auditing VPS Smooth probe reports, SSH configs, and sysctl tuning plans",
+  "description": "Audit VPS Smooth probes, SSH configs, OCI/Linux sysctl plans, and OpenWrt/Linux router scripts for lockout risks.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,5 +1,5 @@
 import {
-  analyzeLinkAndPlan, auditSshConfigText, auditSysctlText,
+  analyzeLinkAndPlan, auditRouterScriptText, auditSshConfigText, auditSysctlText,
   type AuditFinding, type Grade, type Locale, type Severity
 } from "@vps-smooth/core";
 import type { AuditFile } from "./files.js";
@@ -32,8 +32,21 @@ function audit(file: AuditFile, { profile, clientOs }: ActionInputs) {
     const plan = analyzeLinkAndPlan(file.probe, { profileId: profile, clientOs });
     return { score: plan.summary.score, findings: plan.findings };
   }
-  const findings = file.kind === "ssh" ? auditSshConfigText(file.content, clientOs)
-    : auditSysctlText(file.content, profile);
+  let findings: AuditFinding[];
+  if (file.kind === "ssh") {
+    findings = auditSshConfigText(file.content, clientOs);
+  } else if (file.kind === "sysctl" && !file.routerConfig) {
+    findings = auditSysctlText(file.content, profile);
+  } else {
+    // A final empty line lets core inspect a command ending in an unfinished continuation.
+    const content = file.content.endsWith("\\") ? file.content + "\n" : file.content;
+    findings = auditRouterScriptText(content);
+    if (file.kind === "sysctl") {
+      // The router auditor already checks firewall flushes, including continued commands.
+      const settings = auditSysctlText(file.content, profile).filter(f => f.ruleId !== "VS-OCI-003");
+      findings.push(...settings);
+    }
+  }
   // Mirror the core scoring policy for files without a link summary.
   const penalty = { error: 25, warning: 10, info: 0 };
   const cost = findings.reduce((total, f) => total + penalty[f.severity], 0);

@@ -1,6 +1,6 @@
 export const ACTION_MANIFEST = {
   name: "VPS Smooth",
-  description: "Audit pre-SSH network probes, SSH configs, and Oracle Cloud / Linux VPS BDP & sysctl tuning plans.",
+  description: "Audit VPS Smooth probes, SSH configs, OCI/Linux sysctl plans, and OpenWrt/Linux router scripts for lockout risks.",
   using: "node20",
   main: "packages/action/dist/action.cjs"
 } as const;
