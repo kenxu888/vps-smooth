@@ -1,6 +1,7 @@
 import type {
-  AnalyzePlanOptions, AuditFinding, ComparisonMetricDelta, HostProbeReport, MultiNodeComparison,
-  NodeRankingEntry, OptimizationPlan, PlanDiffReport, RouterPlan, RouterSystemSnapshot, TuningComparisonReport, TuningMode
+  AnalyzePlanOptions, AuditFinding, BeforeIssueEntry, ComparisonMetricDelta, ConnectivityCheckItem,
+  ConnectivityScope, ConnectivityVerificationReport, HostProbeReport, MultiNodeComparison, NodeRankingEntry,
+  OptimizationPlan, PlanDiffReport, RouterPlan, RouterSystemSnapshot, TuningComparisonReport, TuningDeliveryStatus, TuningMode
 } from "./types.js";
 import { analyzeLinkAndPlan, grade } from "./audit.js";
 import { formatNumber } from "./formatter.js";
@@ -112,6 +113,51 @@ function routerMetrics(before: RouterPlan, after: RouterPlan): ComparisonMetricD
   ];
 }
 
+export function evaluateConnectivityVerification(
+  checks: readonly ConnectivityCheckItem[],
+  options?: { autoRolledBack?: boolean; rollbackSucceeded?: boolean; checkedAt?: string }
+): ConnectivityVerificationReport {
+  function scopePassed(scope: ConnectivityScope): boolean {
+    const items = checks.filter(check => check.scope === scope);
+    return items.length > 0 && items.every(check => check.passed === true);
+  }
+  const intranetPassed = scopePassed("intranet");
+  const internetPassed = scopePassed("internet");
+  const autoRolledBack = Boolean(options?.autoRolledBack);
+  const rollbackSucceeded = options?.rollbackSucceeded;
+  let summaryText = `Intranet ${intranetPassed ? "passed" : "failed"} · Internet ${internetPassed ? "passed" : "failed"}`;
+  let summaryTextZh = `内网${intranetPassed ? "通过" : "未通过"} · 外网${internetPassed ? "通过" : "未通过"}`;
+  if (autoRolledBack) {
+    const [outcome, outcomeZh] = rollbackSucceeded === undefined ? ["outcome unknown", "结果未知"]
+      : rollbackSucceeded ? ["succeeded", "成功"] : ["failed", "失败"];
+    summaryText += " · Automatic rollback " + outcome;
+    summaryTextZh += " · 自动回滚" + outcomeZh;
+  }
+  return {
+    checkedAt: options?.checkedAt ?? new Date().toISOString(),
+    intranetPassed, internetPassed, allPassed: intranetPassed && internetPassed,
+    autoRolledBack, rollbackSucceeded, checks: [...checks], summaryText, summaryTextZh
+  };
+}
+
+function deriveDeliveryStatus(connectivity?: ConnectivityVerificationReport): TuningDeliveryStatus {
+  if (!connectivity || connectivity.allPassed) return "verified-delivered";
+  if (connectivity.autoRolledBack && connectivity.rollbackSucceeded === false) return "rollback-failed";
+  return "rolled-back-on-check-failure";
+}
+
+// Reuse each device's rule-ID diff before combining findings across devices.
+function issueEntries(
+  source: BeforeIssueEntry["source"], before: AuditFinding[], resolved: AuditFinding[]
+): BeforeIssueEntry[] {
+  const resolvedIds = new Set(resolved.map(finding => finding.ruleId));
+  return before.map(finding => ({
+    source, finding, status: resolvedIds.has(finding.ruleId) ? "resolved" : "remaining"
+  }));
+}
+
+const severityOrder = { error: 0, warning: 1, info: 2 };
+
 /**
  * Compare observed state, keeping proposed changes out of the measured values.
  * @throws TypeError if a selected device lacks a before or after plan.
@@ -124,8 +170,10 @@ export function buildTuningComparison(params: {
   afterRouter?: RouterPlan;
   backups?: TuningComparisonReport["backups"];
   timestamp?: string;
+  connectivity?: ConnectivityVerificationReport;
+  deliveryStatus?: TuningDeliveryStatus;
 }): TuningComparisonReport {
-  const { mode } = params;
+  const { mode, connectivity } = params;
   const beforeVps = mode === "router-only" ? undefined : params.beforeVps;
   const afterVps = mode === "router-only" ? undefined : params.afterVps;
   const beforeRouter = mode === "vps-only" ? undefined : params.beforeRouter;
@@ -137,6 +185,10 @@ export function buildTuningComparison(params: {
   const routerResolved = absentFrom(beforeRouter?.findings ?? [], afterRouter?.findings ?? []);
   const resolvedFindings = [...(vpsDiff?.resolvedFindings ?? []), ...routerResolved];
   const remainingFindings = [...(afterVps?.findings ?? []), ...(afterRouter?.findings ?? [])];
+  const beforeIssues = [
+    ...issueEntries("vps", beforeVps?.findings ?? [], vpsDiff?.resolvedFindings ?? []),
+    ...issueEntries("router", beforeRouter?.findings ?? [], routerResolved)
+  ].sort((a, b) => severityOrder[a.finding.severity] - severityOrder[b.finding.severity]);
   const metrics = [measurement("score", "Score", "评分", beforeScore, afterScore)];
   if (beforeVps && afterVps) {
     const a = beforeVps.summary, b = afterVps.summary;
@@ -163,6 +215,8 @@ export function buildTuningComparison(params: {
     beforeScore, afterScore, scoreDelta, beforeGrade: grade(beforeScore), afterGrade: grade(afterScore),
     metrics, ...(vpsDiff && { vpsDiff }), routerResolvedCount: routerResolved.length,
     vpsResolvedCount: vpsDiff?.resolvedFindings.length ?? 0, resolvedFindings, remainingFindings,
+    beforeIssues, ...(connectivity && { connectivity }),
+    deliveryStatus: params.deliveryStatus ?? deriveDeliveryStatus(connectivity),
     backups: { ...params.backups },
     summaryText: `Score ${scores}, with ${resolvedFindings.length} resolved and ${remainingFindings.length} remaining.`,
     summaryTextZh: `评分 ${scores}，已解决 ${resolvedFindings.length} 项，仍有 ${remainingFindings.length} 项待处理。`

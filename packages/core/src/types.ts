@@ -346,6 +346,44 @@ export interface ComparisonMetricDelta {
   improved: "better" | "worse" | "unchanged";
 }
 
+export type ConnectivityScope = "intranet" | "internet";
+
+export interface ConnectivityCheckItem {
+  id: string;
+  scope: ConnectivityScope;
+  target: string;
+  label: string;
+  labelZh: string;
+  passed: boolean;
+  latencyMs?: number;
+  detail?: string;
+  detailZh?: string;
+}
+
+export interface ConnectivityVerificationReport {
+  checkedAt: string;
+  intranetPassed: boolean;
+  internetPassed: boolean;
+  allPassed: boolean;
+  autoRolledBack: boolean;
+  rollbackSucceeded?: boolean;
+  checks: ConnectivityCheckItem[];
+  summaryText: string;
+  summaryTextZh: string;
+}
+
+export type TuningDeliveryStatus =
+  | "verified-delivered"
+  | "rolled-back-on-check-failure"
+  | "rollback-failed"
+  | "offline-demo";
+
+export interface BeforeIssueEntry {
+  source: "vps" | "router";
+  finding: AuditFinding;
+  status: "resolved" | "remaining";
+}
+
 export interface TuningComparisonReport {
   mode: TuningMode;
   timestamp: string;
@@ -360,6 +398,9 @@ export interface TuningComparisonReport {
   vpsResolvedCount: number;
   resolvedFindings: AuditFinding[];
   remainingFindings: AuditFinding[];
+  beforeIssues: BeforeIssueEntry[];
+  connectivity?: ConnectivityVerificationReport;
+  deliveryStatus: TuningDeliveryStatus;
   backups: {
     sshConfigBackup?: string;
     vpsBackupDir?: string;

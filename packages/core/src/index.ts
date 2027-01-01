@@ -8,10 +8,10 @@ export { RULE_CATALOG } from "./rules.js";
 export { analyzeLinkAndPlan } from "./audit.js";
 export { analyzeRouterAndPlan, analyzeDualSyncPlan } from "./router.js";
 export { auditSysctlText, auditSshConfigText, auditRouterScriptText } from "./static-audit.js";
-export { rankNodes, diffPlans, buildTuningComparison } from "./compare.js";
+export { rankNodes, diffPlans, buildTuningComparison, evaluateConnectivityVerification } from "./compare.js";
 export { PRESET_SCENARIOS, ROUTER_PRESETS, createSimulatedProbe } from "./presets.js";
 export type { PresetScenario, RouterPreset, SimulatedProbeParams, SimulatedStack } from "./presets.js";
 export {
   formatPlanText, formatPlanMarkdown, formatPlanJson, formatComparisonText,
-  formatComparisonMarkdown, formatDiffText, formatDiffMarkdown
+  formatComparisonMarkdown, formatDiffText, formatDiffMarkdown, formatTuningComparisonMarkdown
 } from "./formatter.js";
