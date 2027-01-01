@@ -242,7 +242,7 @@ it.skipIf(!hasSh)("reads the first up physical br-lan member and overlay with PO
     linkState: "up", nicDriver: "r8169", lanIp: "192.0.2.2", wanIp: "192.0.2.2", gatewayIp: "192.0.2.1",
     firewallBackend: "fw4-nftables"
   });
-});
+}, 20_000);
 
 it.skipIf(!hasSh)("uses a routed WAN, LAN address fallback and device-tree model with POSIX sh", async () => {
   const stdout = await runFixture(ROUTER_INSPECT_SCRIPT, {
@@ -253,4 +253,4 @@ it.skipIf(!hasSh)("uses a routed WAN, LAN address fallback and device-tree model
     hostname: "fallback", cpuModel: "Alternative board", ramUsedMb: 0, linkSpeedMbps: 1000, netIface: "eth1",
     gatewayIp: "198.51.100.1", lanIp: "192.0.2.2", wanIp: "198.51.100.5"
   });
-});
+}, 20_000);

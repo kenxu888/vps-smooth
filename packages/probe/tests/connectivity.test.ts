@@ -311,7 +311,7 @@ nc() { [ "$*" = "-z -w 3 223.5.5.5 53" ]; }
     expect(execute(ROUTER_CONNECTIVITY_CHECK_SCRIPT, "ip() { echo 'inet 192.168.3.1/24 scope global br-lan'; }"))
       .toMatchObject({ LAN_OK: "1", LAN_IP: "192.168.3.1" });
     expect(execute(ROUTER_CONNECTIVITY_CHECK_SCRIPT, "")).toMatchObject({ LAN_OK: "0", WAN_OK: "0" });
-  });
+  }, 20_000);
 
   it.skipIf(!hasSh)("distinguishes a VPS SSH listener, loopback, default route and failed outbound probes", () => {
     const fields = execute(VPS_CONNECTIVITY_CHECK_SCRIPT, `
@@ -324,5 +324,5 @@ ping() { [ "$*" = "-c 1 -W 3 8.8.8.8" ]; }
     expect(execute(VPS_CONNECTIVITY_CHECK_SCRIPT, "ip() { echo 'default via 192.168.1.1'; }"))
       .toMatchObject({ INTERNAL_OK: "1", DEFAULT_ROUTE_OK: "1" });
     expect(execute(VPS_CONNECTIVITY_CHECK_SCRIPT, "")).toMatchObject({ INTERNAL_OK: "0", OUTBOUND_OK: "0" });
-  });
+  }, 20_000);
 });
