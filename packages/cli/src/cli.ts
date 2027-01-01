@@ -2,8 +2,9 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   analyzeLinkAndPlan, analyzeRouterAndPlan, auditSshConfigText, auditSysctlText, formatComparisonMarkdown, formatComparisonText,
-  formatPlanMarkdown, formatPlanText, formatTuningComparisonMarkdown, rankNodes, RULE_CATALOG,
-  type AuditFinding, type HostProbeReport, type Locale, type OptimizationPlan, type RouterPlan, type Severity
+  formatLinkSpeed, formatPlanMarkdown, formatPlanText, formatTuningComparisonMarkdown, formatUptime, rankNodes, RULE_CATALOG,
+  type AuditFinding, type HostProbeReport, type Locale, type OptimizationPlan, type RemoteSystemSnapshot,
+  type RouterPlan, type RouterSystemSnapshot, type Severity
 } from "@vps-smooth/core";
 import { generateSshConfig, sanitizeAlias } from "@vps-smooth/generator";
 import {
@@ -31,6 +32,47 @@ function renderPlan(plan: OptimizationPlan, format: Format, lang: Locale): strin
   return format === "markdown" ? formatPlanMarkdown(plan, lang) : formatPlanText(plan, lang);
 }
 
+function displayText(value: string, format: Format): string {
+  const line = value.replace(/[\u0000-\u001f\u007f]/g, " ");
+  return format === "markdown" ? line.replace(/[\\`*_{}[\]()<>#|]/g, "\\$&") : line;
+}
+
+function renderTelemetry(
+  snapshot: RemoteSystemSnapshot | RouterSystemSnapshot, format: Format, lang: Locale,
+  disk: { used?: number; total?: number; available?: number; unit: "GiB" | "MiB" }
+): string[] {
+  const zh = lang === "zh";
+  const { cpuModel, cpuCores, uptimeSec, ramMb, ramUsedMb, swapMb, diskUsedPct,
+    netIface, linkSpeedMbps, linkDuplex, nicDriver } = snapshot;
+  const lines: string[] = [];
+  if (cpuModel || cpuCores !== undefined) {
+    const cores = cpuCores === undefined ? "" : cpuCores + (zh ? " 核" : cpuCores === 1 ? " core" : " cores");
+    lines.push("- CPU · " + [cpuModel && displayText(cpuModel, format), cores].filter(Boolean).join(" · "));
+  }
+  if (uptimeSec !== undefined) lines.push("- " + (zh ? "运行时间" : "Uptime") + " · " + formatUptime(uptimeSec, lang));
+  if (ramMb !== undefined) lines.push("- RAM · " + ramMb + " MiB");
+  if (ramUsedMb !== undefined) {
+    const usage = ramMb === undefined ? ramUsedMb : `${ramUsedMb}/${ramMb}`;
+    lines.push("- " + (zh ? "已用内存" : "RAM used") + " · " + usage + " MiB");
+  }
+  if (swapMb !== undefined) lines.push("- Swap · " + swapMb + " MiB");
+  if (diskUsedPct !== undefined) lines.push("- " + (zh ? "磁盘使用率" : "Disk used") + " · " + diskUsedPct + "%");
+  const space: string[] = [];
+  if (disk.used !== undefined) {
+    const usage = disk.total === undefined ? disk.used : `${disk.used}/${disk.total}`;
+    space.push(usage + " " + disk.unit + (zh ? " 已用" : " used"));
+  } else if (disk.total !== undefined) {
+    space.push(disk.total + " " + disk.unit + (zh ? " 总计" : " total"));
+  }
+  if (disk.available !== undefined) space.push(disk.available + " " + disk.unit + (zh ? " 可用" : " free"));
+  if (space.length) lines.push("- " + (zh ? "磁盘" : "Disk") + " · " + space.join(" · "));
+  if (netIface || linkSpeedMbps !== undefined || nicDriver) {
+    const speed = formatLinkSpeed(linkSpeedMbps, linkDuplex, nicDriver, lang);
+    lines.push("- " + (zh ? "网卡" : "NIC") + " · " + [netIface, speed].filter(Boolean).join(" · "));
+  }
+  return lines;
+}
+
 function renderRouter(plan: RouterPlan, format: Format, lang: Locale): string {
   if (format === "json") return publicJson(plan, 2);
   const zh = lang === "zh";
@@ -40,6 +82,11 @@ function renderRouter(plan: RouterPlan, format: Format, lang: Locale): string {
     heading + (zh ? "路由器调优方案" : "Router tuning plan"),
     (zh ? profile.labelZh : profile.label) + " · " + summary.score + "/100 (" + summary.grade + ")",
     [snapshot.distro, snapshot.arch, snapshot.sshDaemon].filter(Boolean).join(" · "),
+    ...renderTelemetry(snapshot, format, lang, {
+      used: snapshot.diskUsedMb, total: snapshot.diskTotalMb, available: snapshot.diskAvailMb, unit: "MiB"
+    }),
+    ...(snapshot.overlayAvailMb === undefined ? [] :
+      ["- " + (zh ? "Overlay 可用" : "Overlay free") + " · " + snapshot.overlayAvailMb + " MiB"]),
     ...plan.findings.map(f => "- " + f.ruleId + " " + (zh ? f.titleZh : f.title)),
     "", heading + (zh ? "建议设置" : "Proposed settings"),
     ...plan.sysctl.map(p => "- " + p.key + " = " + p.value),
@@ -137,10 +184,11 @@ function renderMeasurements(report: HostProbeReport, format: Format, lang: Local
   }
   if (report.pmtu) lines.push("- PMTU · " + report.pmtu.status);
   if (report.remote) {
-    const { ramMb, swapMb, diskUsedPct } = report.remote;
-    if (ramMb !== undefined) lines.push("- RAM · " + ramMb + " MiB");
-    if (swapMb !== undefined) lines.push("- Swap · " + swapMb + " MiB");
-    if (diskUsedPct !== undefined) lines.push("- " + (zh ? "磁盘使用率" : "Disk used") + " · " + diskUsedPct + "%");
+    const { distro, diskUsedGb, diskTotalGb, diskAvailGb } = report.remote;
+    if (distro) lines.push("- " + (zh ? "系统" : "OS") + " · " + displayText(distro, format));
+    lines.push(...renderTelemetry(report.remote, format, lang, {
+      used: diskUsedGb, total: diskTotalGb, available: diskAvailGb, unit: "GiB"
+    }));
   }
   return lines.join("\n");
 }
@@ -166,10 +214,7 @@ async function auditFile(file: string, { analysis }: Audit): Promise<FileFinding
 function renderAudit(items: FileFinding[], { lang, format }: Audit): string {
   if (format === "json") return JSON.stringify(items, null, 2);
   const zh = lang === "zh";
-  const clean = (s: string) => {
-    const line = s.replace(/[\u0000-\u001f\u007f]/g, " ");
-    return format === "markdown" ? line.replace(/[\\`*_{}[\]()<>#|]/g, "\\$&") : line;
-  };
+  const clean = (s: string) => displayText(s, format);
   const lines = [(format === "markdown" ? "# " : "") + (zh ? "审计结果" : "Audit findings"), ""];
   if (!items.length) lines.push(zh ? "无" : "None");
   for (const f of items) {
@@ -237,10 +282,10 @@ async function execute(argv: readonly string[], deps: CliOverrides, print: (text
       return threshold(plan.findings, args.failOn);
     }
     case "inspect": {
-      const { host, user, port } = args;
+      const { host, user, port, authMode, keyPath } = args;
       const report = await probe({ host, port, count: 8 });
       const remote = await remoteOperation(args.lang, () =>
-        (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)({ host, user, port }));
+        (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)({ host, user, port, ...(authMode && { authMode, keyPath }) }));
       const plan = analyzeLinkAndPlan({ ...report, remote }, args.analysis);
       let result = renderPlan(plan, args.format, args.lang);
       if (args.format !== "json") result += "\n\n" + renderMeasurements(plan.probe, args.format, args.lang);

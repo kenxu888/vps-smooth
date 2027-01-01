@@ -5,7 +5,7 @@ import {
 } from "@vps-smooth/core";
 import { sanitizeAlias, sanitizeProxyJump, sanitizeUser } from "@vps-smooth/generator";
 import {
-  parseTargetSpec, validateCount, validateHost, validatePort, validateSshConnection, validateTimeoutMs,
+  normalizeLocalKeyPath, parseTargetSpec, validateCount, validateHost, validatePort, validateSshConnection, validateTimeoutMs,
   type ProbeHostOptions, type SshConnectionInput
 } from "@vps-smooth/probe";
 
@@ -19,15 +19,17 @@ export function detectOsLocale(env: NodeJS.ProcessEnv = process.env): Locale {
 const output = ["format", "lang", "out"];
 const analysis = ["profile", "bandwidth", "os"];
 const ssh = ["user", "alias", "port", "os", "proxy-jump", "lang"];
+const vpsKeys = ["key", "identity", "vps-key"];
+const routerKeys = ["key", "identity", "router-key"];
 const flags = {
   probe: ["port", "count", "timeout", "family", "pmtu", ...analysis, ...output, "fail-on"],
   compare: ["port", "count", "profile", ...output],
   plan: [...ssh, "profile", "bandwidth", "open-ports", "harden-ssh", "out-dir", "format"],
   "ssh-config": [...ssh, "out"],
   "apply-ssh": ["alias", "user", "port", "os", "remove", "config", "lang"],
-  inspect: ["port", ...analysis, ...output],
-  "inspect-router": ["port", "key", "profile", "format", "lang"],
-  tune: ["mode", "router", "port", "router-port", "key", "router-key", "profile", "router-profile",
+  inspect: ["port", ...vpsKeys, ...analysis, ...output],
+  "inspect-router": ["port", ...routerKeys, "profile", "format", "lang"],
+  tune: ["mode", "router", "port", "router-port", ...vpsKeys, "router-key", "profile", "router-profile",
     "dry-run", "yes", "rollback", "format", "lang"],
   audit: ["profile", "os", "format", "lang", "fail-on"],
   rules: ["format", "lang"],
@@ -48,7 +50,7 @@ export type ParsedArgs =
       | { command: "plan"; input: string; port?: number; hardenSsh: boolean; outDir?: string }
       | { command: "ssh-config"; input: string; port?: number }
       | { command: "apply-ssh"; input: string; port?: number; remove: boolean; configPath?: string }
-      | { command: "inspect"; host: string; user: string; port: number }
+      | { command: "inspect"; host: string; user: string; port: number; authMode?: "key"; keyPath?: string }
       | { command: "inspect-router"; conn: SshConnectionInput; routerProfileId?: RouterProfileId }
       | { command: "tune"; mode: TuningMode; vpsConn?: SshConnectionInput; routerConn?: SshConnectionInput;
           routerProfileId?: RouterProfileId; dryRun: boolean; rollback: boolean }
@@ -87,9 +89,10 @@ export function choice<const T extends string>(value: unknown, options: readonly
 function sshTarget(spec: string, port: number, keyPath?: string) {
   const [user, host, extra] = spec.split("@");
   if (!user || !host || extra !== undefined) throw new Error("Expected user@host");
+  if (keyPath !== undefined && /[\0\r\n]/.test(keyPath)) throw new Error("Invalid SSH key path");
   const conn = {
     user: inspectUser(user), host: validateHost(host), port,
-    ...(keyPath && { authMode: "key" as const, keyPath })
+    ...(keyPath !== undefined && { authMode: "key" as const, keyPath: normalizeLocalKeyPath(keyPath) })
   };
   validateSshConnection(conn);
   return conn;
@@ -133,6 +136,11 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
 
   const get = (key: string) => values.get(key);
+  function keyOption(names: string[]) {
+    const [name, duplicate] = names.filter(key => values.has(key));
+    if (duplicate) throw new Error("Duplicate SSH key option");
+    return name && get(name);
+  }
   const lang = choice(get("lang") ?? detectOsLocale(), ["zh", "en"]);
   if (get("version")) return { command: "version" };
   const name = operands.shift();
@@ -200,12 +208,12 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       return { ...source, command, hardenSsh: !!get("harden-ssh"), outDir: get("out-dir") };
     }
     case "inspect": {
-      const conn = sshTarget(input, port);
+      const conn = sshTarget(input, port, keyOption(vpsKeys));
       analysis.sshUser = conn.user;
       return { ...common, command, ...conn };
     }
     case "inspect-router":
-      return { ...common, command, conn: sshTarget(input, port, get("key")), routerProfileId };
+      return { ...common, command, conn: sshTarget(input, port, keyOption(routerKeys)), routerProfileId };
     case "tune": {
       const mode = choice(get("mode") ?? "vps-only", ["vps-only", "router-only", "dual-sync"]);
       if (get("yes") && get("dry-run")) throw new Error("Choose either --yes or --dry-run");
@@ -213,10 +221,12 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       if (mode === "vps-only" && (get("router") || get("router-port") || get("router-key") || routerProfile)) {
         throw new Error("Router options require --mode router-only or dual-sync");
       }
-      const primary = sshTarget(input, port, get("key"));
+      if (mode === "router-only" && get("vps-key")) throw new Error("Unexpected --vps-key in router-only mode");
+      const primaryKey = keyOption(vpsKeys);
+      const primary = sshTarget(input, port, primaryKey);
       const routerPort = get("router-port") ? validatePort(integer(get("router-port")!)) :
         mode === "router-only" ? port : 22;
-      const routerKey = get("router-key") ?? (mode === "router-only" ? get("key") : undefined);
+      const routerKey = get("router-key") ?? (mode === "router-only" ? primaryKey : undefined);
       return {
         ...common, command, mode, routerProfileId, dryRun: !get("yes"), rollback: !!get("rollback"),
         vpsConn: mode === "router-only" ? undefined : primary,
@@ -255,7 +265,8 @@ export function helpText(lang: Locale = detectOsLocale(), topic?: Command): stri
       port: name === "ui" ? "0" : "22", count: name === "compare" ? "6" : "8", timeout: "3000",
       family: "4|6|both", profile: "<id>", bandwidth: "<mbps>", os: "windows|macos|linux",
       format: name === "rules" ? "text|json" : "text|json|markdown", lang: "zh|en", out: "<file>",
-      config: "<path>", key: "<path>", mode: "vps-only|router-only|dual-sync", router: "<user@host>",
+      config: "<path>", key: "<path>", identity: "<path>", "vps-key": "<path>",
+      mode: "vps-only|router-only|dual-sync", router: "<user@host>",
       "router-port": "22", "router-key": "<path>", "router-profile": "<id>",
       "fail-on": "error|warning|info|none", user: "ubuntu", alias: "<name>", "open-ports": "80,443",
       "proxy-jump": "<host>", "out-dir": "<dir>", host: "127.0.0.1"
