@@ -1,5 +1,10 @@
-import { auditSshConfigText, auditSysctlText, type OptimizationPlan } from "@vps-smooth/core";
+import {
+  auditRouterScriptText, auditSshConfigText, auditSysctlText, type OptimizationPlan, type RouterPlan
+} from "@vps-smooth/core";
 import { destructiveFirewallCommand } from "./firewall.js";
+import {
+  generateRouterApplyScript, generateRouterRollbackScript, generateRouterSysctlConf, type RouterOptions
+} from "./router-scripts.js";
 import {
   generateApplyScript, generateAuditPlanMarkdown, generateRollbackScript, type ApplyOptions
 } from "./server-scripts.js";
@@ -21,6 +26,18 @@ export interface BundleSafetyCheck {
 }
 
 export interface OptimizationBundle extends GeneratedArtifacts {
+  safety: BundleSafetyCheck;
+}
+
+export type GeneratedBundle = OptimizationBundle;
+
+export interface GeneratedRouterArtifacts {
+  routerSysctlConf: string;
+  routerApplyScript: string;
+  routerRollbackScript: string;
+}
+
+export interface GeneratedRouterBundle extends GeneratedRouterArtifacts {
   safety: BundleSafetyCheck;
 }
 
@@ -78,4 +95,46 @@ export function generateOptimizationBundle(plan: OptimizationPlan, options: Bund
     auditPlanMarkdown: generateAuditPlanMarkdown(plan, options)
   };
   return { ...artifacts, safety: validateGeneratedBundle(artifacts, plan) };
+}
+
+export function validateRouterBundle(bundle: GeneratedRouterArtifacts, plan: RouterPlan): BundleSafetyCheck {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  for (const name of ["routerSysctlConf", "routerApplyScript", "routerRollbackScript"] as const) {
+    const text = bundle[name];
+    if (text.includes("\r") || !text.endsWith("\n")) errors.push(name + " must use LF line endings");
+    if (!text.trim()) errors.push(name + " is empty");
+    if (name === "routerSysctlConf") continue;
+    if (!text.startsWith("#!/bin/sh\nset -eu\numask 077\n") || /\[\[|\bpipefail\b|<<<|^function\s/m.test(text)) {
+      errors.push(name + " must use POSIX sh");
+    }
+    if (!text.includes('[ "$(id -u)" -eq 0 ]') || !text.includes("\nBACKUP_ROOT=/etc/vps-smooth-backup\n")) {
+      errors.push(name + " lacks a root check or persistent backup directory");
+    }
+    if (destructiveFirewallCommand(text)) errors.push(name + " contains a destructive firewall command");
+    for (const finding of auditRouterScriptText(text)) {
+      const detail = [name, finding.ruleId, finding.evidence, finding.title].join(" ");
+      if (finding.severity === "error") errors.push(detail);
+      if (finding.severity === "warning") warnings.push(detail);
+    }
+  }
+
+  // The core auditor diagnoses common dangerous commands. Also reject edits
+  // outside the plan, including arbitrary UCI writes or lost capability guards.
+  const matchesPlan = (["en", "zh"] as const).some(locale =>
+    bundle.routerSysctlConf === generateRouterSysctlConf(plan, { locale }) &&
+    bundle.routerApplyScript === generateRouterApplyScript(plan, { locale }) &&
+    bundle.routerRollbackScript === generateRouterRollbackScript(plan, { locale })
+  );
+  if (!matchesPlan) errors.push("Router artifacts do not match the requested plan");
+  return { passed: errors.length === 0 && warnings.length === 0, errors, warnings };
+}
+
+export function generateRouterBundle(plan: RouterPlan, options: RouterOptions = {}): GeneratedRouterBundle {
+  const artifacts = {
+    routerSysctlConf: generateRouterSysctlConf(plan, options),
+    routerApplyScript: generateRouterApplyScript(plan, options),
+    routerRollbackScript: generateRouterRollbackScript(plan, options)
+  };
+  return { ...artifacts, safety: validateRouterBundle(artifacts, plan) };
 }
