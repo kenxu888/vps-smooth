@@ -2,7 +2,7 @@ import type { RemoteSystemSnapshot } from "@vps-smooth/core";
 import type { CommandRunner } from "./command.js";
 import { address, choice, commonTelemetry, integer, snapshotFields } from "./inspect-common.js";
 import { defaultRoute, firewallFallback, linkStats, systemStats } from "./inspect-shell.js";
-import { runSshCommand, type SshConnectionInput, type SshProcessRunner } from "./ssh-auth.js";
+import { runSshCommand, SshCommandError, type SshConnectionInput, type SshProcessRunner } from "./ssh-auth.js";
 
 /** Static POSIX sh. Only emit selected fields, never entire configs or command diagnostics. */
 export const REMOTE_INSPECT_SCRIPT = [
@@ -122,9 +122,9 @@ export async function inspectRemoteViaSsh({
   try {
     result = await runSshCommand(conn, REMOTE_INSPECT_SCRIPT, { runner });
   } catch (error) {
-    if (error instanceof TypeError || error instanceof RangeError) throw error;
+    if (error instanceof TypeError || error instanceof RangeError || error instanceof SshCommandError) throw error;
     throw new Error("Unable to complete SSH inspection");
   }
-  if (!result.ok) throw new Error("SSH inspection failed");
+  if (!result.ok) throw new SshCommandError("SSH inspection failed", result.errorCode ?? "unknown");
   return parseRemoteSnapshot(result.stdout);
 }

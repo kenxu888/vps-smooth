@@ -5,8 +5,9 @@ import { basename, dirname, extname } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
-  REMOTE_INSPECT_SCRIPT, executeRemoteScript, inspectRemoteViaSsh, runSshCommand, validateSshConnection,
-  type SshConnectionInput, type SshProcessRunner
+  REMOTE_INSPECT_SCRIPT, SshCommandError, classifySshStderr, executeRemoteScript, inspectRemoteViaSsh,
+  resetKnownHostKey, runSshCommand, validateSshConnection,
+  type CommandRunner, type SshConnectionInput, type SshProcessRunner
 } from "../src/index.js";
 
 const exec = vi.hoisted(() => vi.fn());
@@ -16,11 +17,71 @@ const host = "127.0.0.1";
 const script = "printf 'done\\n'\n";
 const credential = () => randomUUID() + String.fromCharCode(32, 38, 33, 37, 94, 124, 40, 41, 34, 39, 36, 96, 62);
 
+describe("SSH error classification", () => {
+  it("recognizes the Windows OpenSSH changed host warning with CRLF line endings", () => {
+    const stderr = [
+      "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
+      "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+      "IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!",
+      "Someone could be eavesdropping on you right now (man-in-the-middle attack)!",
+      "It is also possible that a host key has just been changed.",
+      "The fingerprint for the ED25519 key sent by the remote host is",
+      "[omitted].",
+      "Please contact your system administrator.",
+      "Add correct host key in C:\\fixtures\\.ssh\\known_hosts to get rid of this message.",
+      "Offending ED25519 key in C:\\fixtures\\.ssh\\known_hosts:7",
+      "Host key for 192.168.88.252 has changed and you have requested strict checking.",
+      "Host key verification failed."
+    ].join("\r\n");
+    expect(classifySshStderr(stderr, 255)).toBe("host-key-changed");
+  });
+
+  it.each([
+    ["Remote host identification has changed!", "host-key-changed"],
+    ["Host key verification failed.", "host-key-changed"],
+    ["Offending ECDSA key in known_hosts:4", "host-key-changed"],
+    ["WARNING: UNPROTECTED PRIVATE KEY FILE!", "key-permissions"],
+    ["Load key: bad permissions", "key-permissions"],
+    ["Permissions 0644 for 'fixture' are too open.", "key-permissions"],
+    ["Permission denied (publickey).", "auth-failed"],
+    ["Authentication failed.", "auth-failed"],
+    ["Too many authentication failures", "auth-failed"],
+    ["No more authentication methods to try.", "auth-failed"],
+    ["ssh: connect to host router port 22: Connection refused", "connection-refused"],
+    ["Operation timed out", "timeout"],
+    ["Connection timed out", "timeout"],
+    ["Banner exchange TIMED OUT", "timeout"],
+    ["No route to host", "host-unreachable"],
+    ["Network is unreachable", "host-unreachable"],
+    ["Host is down", "host-unreachable"],
+    ["Could not resolve hostname router", "host-unreachable"],
+    ["Name or service not known", "host-unreachable"],
+    ["No address associated with hostname", "host-unreachable"],
+    ["Connection closed by remote host", "unknown"],
+    ["", "unknown"]
+  ])("classifies %s as %s", (stderr, code) => {
+    expect(classifySshStderr(stderr, 255)).toBe(code);
+  });
+
+  it("prioritizes specific causes independently of their position in stderr", () => {
+    const lines = [
+      "No route to host", "Timed out", "Connection refused", "Permission denied",
+      "bad permissions", "Host key verification failed"
+    ];
+    for (const code of ["host-key-changed", "key-permissions", "auth-failed", "connection-refused", "timeout"]) {
+      expect(classifySshStderr(lines.join("\n"))).toBe(code);
+      lines.pop();
+    }
+  });
+});
+
 describe("OpenSSH execution", () => {
   it("keeps agent authentication noninteractive and normalizes the destination", async () => {
     const runner = vi.fn<SshProcessRunner>(async () => ({ stdout: "ok" }));
     const result = await runSshCommand({ host: "[::1]" }, "uname -r", { runner });
     expect(result).toMatchObject({ ok: true, exitCode: 0, stdout: "ok", stderr: "" });
+    expect(result).not.toHaveProperty("errorCode");
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
     expect(runner).toHaveBeenCalledExactlyOnceWith("ssh", [
       "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "-p", "22",
@@ -40,6 +101,52 @@ describe("OpenSSH execution", () => {
       "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", keyPath,
       "--", "9-Node@127.0.0.1", REMOTE_INSPECT_SCRIPT
     ], expect.objectContaining({ shell: false, timeout: 2300, env: {} }));
+  });
+
+  it("returns a code for failed SSH commands without putting credentials or diagnostics in the error", async () => {
+    const password = credential();
+    const runner: SshProcessRunner = async () => ({
+      exitCode: 255, stdout: password, stderr: "Permission denied: " + password
+    });
+    const result = await runSshCommand({ host, authMode: "password", password }, "true", { runner });
+    expect(JSON.stringify(result).includes(password)).toBe(false);
+    expect(result).toMatchObject({
+      ok: false, exitCode: 255, errorCode: "auth-failed", error: "SSH exited with code 255",
+      stdout: "[REDACTED]", stderr: "Permission denied: [REDACTED]"
+    });
+  });
+
+  it("does not infer a cause from an exit code alone", async () => {
+    const runner: SshProcessRunner = async () => ({ code: 255, stdout: "" });
+    await expect(runSshCommand({ host }, "true", { runner })).resolves.toMatchObject({
+      ok: false, errorCode: "unknown", stderr: ""
+    });
+    expect(new SshCommandError("SSH inspection failed").code).toBe("unknown");
+  });
+
+  it("preserves only the safe failure code and message through legacy remote inspection", async () => {
+    const runCommand: CommandRunner = async () => ({
+      code: 255, stdout: "ARCH=partial", stderr: "ssh: connect to host router port 22: Connection refused"
+    });
+    const inspection = inspectRemoteViaSsh({ host, runCommand });
+    await expect(inspection).rejects.toBeInstanceOf(SshCommandError);
+    await expect(inspection).rejects.toMatchObject({ message: "SSH inspection failed", code: "connection-refused" });
+    await expect(inspection).rejects.not.toHaveProperty("stderr");
+  });
+
+  it("reports a missing SSH executable without forwarding the runner exception", async () => {
+    const runner: SshProcessRunner = async () => {
+      throw Object.assign(new Error("private diagnostic"), { code: "ENOENT" });
+    };
+    const command = runSshCommand({ host }, "true", { runner });
+    await expect(command).rejects.toBeInstanceOf(SshCommandError);
+    await expect(command).rejects.toMatchObject({
+      name: "SshCommandError", message: "SSH client not found", code: "ssh-not-found"
+    });
+    await expect(command).rejects.not.toHaveProperty("cause");
+    await expect(inspectRemoteViaSsh({ host, runner })).rejects.toMatchObject({
+      message: "SSH client not found", code: "ssh-not-found"
+    });
   });
 
   it("rejects malformed fields before creating helpers or launching commands", async () => {
@@ -146,6 +253,61 @@ describe("OpenSSH execution", () => {
     expect(exec).toHaveBeenCalledWith("ssh", expect.arrayContaining(["sudo -n bash -s"]),
       expect.objectContaining({ shell: false, windowsHide: true, timeout: 60000 }), expect.any(Function));
     expect(result.error).toContain("需要免密 sudo 或使用 root 账户执行远程优调");
+  });
+});
+
+describe("resetKnownHostKey", () => {
+  it.each([
+    ["Router.Example", undefined, "router.example"],
+    ["192.168.88.252", 22, "192.168.88.252"],
+    ["192.168.88.252", 2222, "[192.168.88.252]:2222"],
+    ["[2001:DB8::1]", 22, "2001:db8::1"],
+    ["2001:db8::1", 2222, "[2001:db8::1]:2222"],
+    ["[::1]", 2222, "[::1]:2222"]
+  ] as const)("removes exactly the entry for %s on port %s", async (host, port, target) => {
+    const runner = vi.fn<CommandRunner>(async () => ({ code: 0, stdout: "updated" }));
+    await expect(resetKnownHostKey({ host, port, runner })).resolves.toEqual({ ok: true, target });
+    expect(runner).toHaveBeenCalledExactlyOnceWith("ssh-keygen", ["-R", target], {
+      shell: false, windowsHide: true, timeout: 5000
+    });
+  });
+
+  it.each([
+    "Host 127.0.0.1 not found in known_hosts",
+    "Cannot stat known_hosts: No such file or directory"
+  ])("treats an absent entry or file as success (%s)", async stderr => {
+    const runner: CommandRunner = async () => ({ code: 1, stdout: "", stderr });
+    await expect(resetKnownHostKey({ host, runner })).resolves.toEqual({ ok: true, target: host });
+  });
+
+  it("uses the hidden execFile adapter by default", async () => {
+    exec.mockImplementationOnce((_file, _args, _options, callback) => callback(null, "", ""));
+    await expect(resetKnownHostKey({ host })).resolves.toEqual({ ok: true, target: host });
+    expect(exec).toHaveBeenCalledWith("ssh-keygen", ["-R", host],
+      expect.objectContaining({ shell: false, windowsHide: true, timeout: 5000 }), expect.any(Function));
+  });
+
+  it("rejects invalid hosts and ports before invoking ssh-keygen", async () => {
+    const runner = vi.fn<CommandRunner>();
+    for (const host of ["-f", "host;rm", "", "host\n", "host:2222", "[::1]:22", "*.example"]) {
+      await expect(resetKnownHostKey({ host, runner })).rejects.toThrow(TypeError);
+    }
+    for (const port of [0, 1.5, 65536, NaN]) {
+      await expect(resetKnownHostKey({ host, port, runner })).rejects.toThrow(RangeError);
+    }
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it.each([{ code: 1 }, { exitCode: 1 }])("discards diagnostics for a failed reset (%j)", async status => {
+    const runner = async () => ({ ...status, stdout: "", stderr: "known_hosts: Permission denied" });
+    await expect(resetKnownHostKey({ host, runner })).rejects.toThrow(/^Unable to update known_hosts$/);
+  });
+
+  it("distinguishes a missing executable from an absent file", async () => {
+    const runner: CommandRunner = async () => {
+      throw Object.assign(new Error("No such file or directory"), { code: "ENOENT" });
+    };
+    await expect(resetKnownHostKey({ host, runner })).rejects.toThrow(/^Unable to update known_hosts$/);
   });
 });
 

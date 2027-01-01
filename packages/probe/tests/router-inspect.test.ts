@@ -1,6 +1,8 @@
 import { inferRouterProfile } from "@vps-smooth/core";
 import { describe, expect, it, vi } from "vitest";
-import { ROUTER_INSPECT_SCRIPT, inspectRouterViaSsh, parseRouterSnapshot, type SshProcessRunner } from "../src/index.js";
+import {
+  ROUTER_INSPECT_SCRIPT, SshCommandError, inspectRouterViaSsh, parseRouterSnapshot, type SshProcessRunner
+} from "../src/index.js";
 import { hasSh, runFixture } from "./inspect-fixture.js";
 
 const n1 = `OS_FAMILY=openwrt
@@ -155,15 +157,29 @@ WAN_MTU=1500`);
     for (const line of n1.split("\n")) expect(ROUTER_INSPECT_SCRIPT).toContain(line.split("=")[0] + "=");
   });
 
-  it("inspects via the unified key runner and rejects partial output on SSH failure", async () => {
+  it("streams the complete router script to sh with a final LF and no multiline arguments", async () => {
     const conn = { host: "127.0.0.1", user: "root", authMode: "key", keyPath: "fixture" } as const;
     const runner = vi.fn<SshProcessRunner>(async () => ({ stdout: n1 }));
     expect(await inspectRouterViaSsh(conn, { runner })).toEqual(parseRouterSnapshot(n1));
-    expect(runner.mock.calls[0]![1].slice(-5)).toEqual(["-i", "fixture", "--", "root@127.0.0.1", ROUTER_INSPECT_SCRIPT]);
-    runner.mockResolvedValueOnce({ code: 255, stdout: n1, stderr: "diagnostic" });
-    await expect(inspectRouterViaSsh(conn, { runner })).rejects.toThrow(/^SSH router inspection failed$/);
+    const [file, args, options] = runner.mock.calls[0]!;
+    expect(file).toBe("ssh");
+    expect(args.slice(-5)).toEqual(["-i", "fixture", "--", "root@127.0.0.1", "sh -s"]);
+    expect(args.join(" ")).not.toMatch(/[\r\n]/);
+    expect(options).toMatchObject({ shell: false, stdin: ROUTER_INSPECT_SCRIPT + "\n" });
     await expect(inspectRouterViaSsh({ ...conn, host: "-p" }, { runner })).rejects.toThrow();
-    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Host key verification failed.", "host-key-changed"],
+    ["Permission denied (publickey).", "auth-failed"],
+    ["diagnostic", "unknown"]
+  ])("rejects partial router output with a safe code for %s", async (stderr, code) => {
+    const runner: SshProcessRunner = async () => ({ code: 255, stdout: n1, stderr });
+    const inspection = inspectRouterViaSsh({ host: "127.0.0.1" }, { runner });
+    await expect(inspection).rejects.toBeInstanceOf(SshCommandError);
+    await expect(inspection).rejects.toMatchObject({ message: "SSH router inspection failed", code });
+    await expect(inspection).rejects.not.toHaveProperty("stderr");
   });
 });
 

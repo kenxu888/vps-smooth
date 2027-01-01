@@ -1,7 +1,7 @@
 import type { RouterSystemSnapshot } from "@vps-smooth/core";
 import { address, choice, commonTelemetry, integer, snapshotFields } from "./inspect-common.js";
 import { defaultRoute, firewallFallback, linkStats, systemStats } from "./inspect-shell.js";
-import { runSshCommand, type SshConnectionInput, type SshProcessRunner } from "./ssh-auth.js";
+import { runSshCommand, SshCommandError, type SshConnectionInput, type SshProcessRunner } from "./ssh-auth.js";
 
 /** BusyBox ash / POSIX sh. Read individual values without sourcing release files or dumping UCI. */
 export const ROUTER_INSPECT_SCRIPT = String.raw`
@@ -168,7 +168,7 @@ export function parseRouterSnapshot(stdout: string): RouterSystemSnapshot {
 export async function inspectRouterViaSsh(
   conn: SshConnectionInput, { runner }: { runner?: SshProcessRunner } = {}
 ): Promise<RouterSystemSnapshot> {
-  const result = await runSshCommand(conn, ROUTER_INSPECT_SCRIPT, { runner });
-  if (!result.ok) throw new Error("SSH router inspection failed");
+  const result = await runSshCommand(conn, "sh -s", { stdin: ROUTER_INSPECT_SCRIPT + "\n", runner });
+  if (!result.ok) throw new SshCommandError("SSH router inspection failed", result.errorCode ?? "unknown");
   return parseRouterSnapshot(result.stdout);
 }
