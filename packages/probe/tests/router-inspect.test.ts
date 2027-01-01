@@ -1,10 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { inferRouterProfile } from "@vps-smooth/core";
 import { describe, expect, it, vi } from "vitest";
 import { ROUTER_INSPECT_SCRIPT, inspectRouterViaSsh, parseRouterSnapshot, type SshProcessRunner } from "../src/index.js";
+import { hasSh, runFixture } from "./inspect-fixture.js";
 
 const n1 = `OS_FAMILY=openwrt
 DISTRO=ImmortalWrt 23.05.4
@@ -30,6 +27,39 @@ LAN_IFACE=br-lan
 WAN_MTU=1492`;
 
 describe("router inspection", () => {
+  it("parses OpenWrt storage, bridge hardware and addresses while preserving zero counters", () => {
+    const telemetry = [
+      "HOSTNAME=router-1", "CPU_MODEL=FriendlyElec NanoPi R5S", "LOAD_AVG=0.12, 0.08, 0.05", "UPTIME_SEC=43200",
+      "RAM_USED_MB=456", "SWAP_MB=0", "SWAP_USED_MB=0", "DISK_TOTAL_MB=4096", "DISK_USED_MB=1024",
+      "DISK_AVAIL_MB=3072", "DISK_USED_PCT=25", "OVERLAY_AVAIL_MB=800", "NET_IFACE=br-lan",
+      "LINK_SPEED_MBPS=2500", "LINK_DUPLEX=full", "LINK_STATE=up", "NIC_DRIVER=r8169", "LAN_IP=192.0.2.2",
+      "WAN_IP=198.51.100.5", "GATEWAY_IP=198.51.100.1", "FIREWALL_BACKEND=fw4-nftables"
+    ];
+    for (const line of telemetry) expect(ROUTER_INSPECT_SCRIPT).toContain(line.split("=")[0] + "=");
+    expect(parseRouterSnapshot([n1, ...telemetry].join("\r\n"))).toEqual({
+      ...parseRouterSnapshot(n1), hostname: "router-1", cpuModel: "FriendlyElec NanoPi R5S", loadAvg: "0.12, 0.08, 0.05",
+      uptimeSec: 43200, ramUsedMb: 456, swapMb: 0, swapUsedMb: 0, diskTotalMb: 4096, diskUsedMb: 1024,
+      diskAvailMb: 3072, diskUsedPct: 25, overlayAvailMb: 800, netIface: "br-lan", linkSpeedMbps: 2500,
+      linkDuplex: "full", linkState: "up", nicDriver: "r8169", lanIp: "192.0.2.2", wanIp: "198.51.100.5",
+      gatewayIp: "198.51.100.1", firewallBackend: "fw4-nftables"
+    });
+    expect(parseRouterSnapshot("LINK_SPEED_MBPS=1000\nLINK_DUPLEX=half\nLINK_STATE=down\nFIREWALL_BACKEND=fw3-iptables"))
+      .toEqual({ linkSpeedMbps: 1000, linkDuplex: "half", linkState: "down", firewallBackend: "fw3-iptables" });
+  });
+
+  it("drops malformed or unsafe optional router values", () => {
+    expect(parseRouterSnapshot([
+      "HOSTNAME=router\t", "CPU_MODEL=board\u001b[0m", "LOAD_AVG=1, 2", "UPTIME_SEC=-1", "RAM_USED_MB=3.5",
+      "SWAP_MB=-2", "SWAP_USED_MB=1e10", "DISK_TOTAL_MB=9007199254740992", "DISK_USED_MB=-4",
+      "DISK_AVAIL_MB=3.5", "DISK_USED_PCT=101", "OVERLAY_AVAIL_MB=-1", "NET_IFACE=../eth0", "LINK_STATE=other",
+      "LINK_DUPLEX=auto", "NIC_DRIVER=invalid name", "LAN_IP=1.2.3", "WAN_IP=::1", "GATEWAY_IP=300.0.0.1",
+      "FIREWALL_BACKEND=ufw"
+    ].join("\n"))).toStrictEqual({});
+    for (const speed of [-1, 0, 65535, 100001]) {
+      expect(parseRouterSnapshot(`LINK_SPEED_MBPS=${speed}`)).toStrictEqual({});
+    }
+  });
+
   it("parses an ImmortalWrt N1 side router, preserving zeros and deduplicating queues", () => {
     const snapshot = parseRouterSnapshot(n1.replaceAll("\n", "\r\n"));
     expect(snapshot).toEqual({
@@ -137,37 +167,58 @@ WAN_MTU=1500`);
   });
 });
 
-// Use fixture paths even on a developer machine that actually has /proc and UCI.
-const hasSh = spawnSync("sh", ["-n"], { input: "", windowsHide: true }).status === 0;
-it.skipIf(!hasSh)("collects and parses a snapshot with POSIX sh and an isolated fixture tree", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "vps-smooth-router-"));
-  try {
-    const files = {
-      "etc/openwrt_release": "DISTRIB_ID='ImmortalWrt'\nDISTRIB_DESCRIPTION='ImmortalWrt 23.05.4'\n",
-      "proc/meminfo": "MemTotal: 2097152 kB\n",
-      "proc/cpuinfo": "processor : 0\nprocessor : 1\n",
-      "proc/sys/net/ipv4/tcp_congestion_control": "cubic\n",
-      "proc/sys/net/ipv4/conf/all/rp_filter": "1\n",
-      "proc/sys/net/core/default_qdisc": "fq_codel\n",
-      "proc/sys/net/netfilter/nf_conntrack_count": "0\n",
-      "proc/net/route": "eth0 00000000 010200C0\n",
-      "proc/net/psched": "000003e8 00000040 000f4240 3b9aca00\n",
-      "proc/modules": "sch_fq 1234 0 - Live\nsch_sfq 1234 0 - Live\n",
-      "sys/class/net/eth0/mtu": "1492\n"
-    };
-    for (const [path, text] of Object.entries(files)) {
-      await mkdir(join(cwd, dirname(path)), { recursive: true });
-      await writeFile(join(cwd, path), text);
-    }
-    await mkdir(join(cwd, "sys/module/sch_cake"), { recursive: true });
-    const stubs = `
+const routerFiles = {
+  "etc/openwrt_release": "DISTRIB_ID='ImmortalWrt'\nDISTRIB_DESCRIPTION='ImmortalWrt 23.05.4'\n",
+  "proc/meminfo": "MemTotal: 2097152 kB\nMemFree: 1048576 kB\nBuffers: 131072 kB\nCached: 262144 kB\n" +
+    "SwapTotal: 262144 kB\nSwapFree: 196608 kB\n",
+  "proc/cpuinfo": "processor : 0\nprocessor : 1\nHardware : Generic\n",
+  "tmp/sysinfo/model": "FriendlyElec NanoPi R5S\0\n",
+  "proc/device-tree/model": "Alternative board\0",
+  "proc/loadavg": "0.18 0.12 0.09 1/21 5\n", "proc/uptime": "901.99 400.25\n",
+  "proc/sys/net/ipv4/tcp_congestion_control": "cubic\n",
+  "proc/sys/net/ipv4/conf/all/rp_filter": "1\n",
+  "proc/sys/net/core/default_qdisc": "fq_codel\n",
+  "proc/sys/net/netfilter/nf_conntrack_count": "0\n",
+  "proc/net/route": "br-lan 00000000 010200C0\n",
+  "proc/net/psched": "000003e8 00000040 000f4240 3b9aca00\n",
+  "proc/modules": "sch_fq 1234 0 - Live\nsch_sfq 1234 0 - Live\n",
+  "sys/module/sch_cake/present": "", "overlay/present": "",
+  "sys/class/net/br-lan/mtu": "1492\n", "sys/class/net/br-lan/speed": "65535\n",
+  "sys/class/net/br-lan/brif/eth0/present": "", "sys/class/net/br-lan/brif/eth1/present": "",
+  "sys/class/net/eth0/operstate": "down\n", "sys/class/net/eth0/speed": "100\n",
+  "sys/class/net/eth1/operstate": "up\n", "sys/class/net/eth1/speed": "2500\n",
+  "sys/class/net/eth1/duplex": "Full\n", "sys/class/net/eth1/device/present": ""
+};
+
+const routerStubs = `
 uname() { if [ "$1" = -m ]; then echo aarch64; else echo 6.1.70; fi; }
 nproc() { return 1; }
 sysctl() { return 1; }
 tc() { echo 'qdisc fq 0: dev eth0 root'; }
 pidof() { [ "$1" = dropbear ]; }
+fw4() { :; }
+fw3() { :; }
+hostname() { echo fallback; }
+readlink() { case "$1" in */eth1/device/driver) echo ../../../drivers/r8169 ;; esac; }
+ip() {
+  case "$*" in
+    "-4 addr show dev br-lan scope global") echo '    inet 192.0.2.2/24 scope global br-lan' ;;
+    "-4 addr show dev eth1 scope global") echo '    inet 198.51.100.5/24 scope global eth1' ;;
+    *) return 1 ;;
+  esac
+}
+df() {
+  [ "$1" = -Pm ] || return 1
+  echo 'Filesystem 1M-blocks Used Available Use% Mounted'
+  case "$2" in
+    /) echo 'root 4096 1024 3072 25% /' ;;
+    ./overlay) echo 'overlay 1024 224 800 22% /overlay' ;;
+  esac
+}
 uci() {
   case "$3" in
+    *.hostname) echo nano-1 ;;
+    network.lan.ipaddr) echo 192.0.2.2/24 ;;
     network.lan.gateway) echo 192.0.2.1 ;;
     network.lan.device) echo br-lan ;;
     *.mtu_fix) echo 0 ;;
@@ -177,18 +228,29 @@ uci() {
   esac
 }
 `;
-    const isolated = ROUTER_INSPECT_SCRIPT.replace(/\/(etc|proc|sys)\//g, "./$1/");
-    const stdout = execFileSync("sh", ["-s"], {
-      input: stubs + isolated + "\n", cwd, encoding: "utf8", windowsHide: true,
-      env: { ...process.env, HOME: cwd, ENV: "", BASH_ENV: "" }
-    });
-    expect(parseRouterSnapshot(stdout)).toEqual({
-      osFamily: "openwrt", distro: "ImmortalWrt 23.05.4", arch: "aarch64", kernel: "6.1.70",
-      cpuCores: 2, ramMb: 2048, sshDaemon: "dropbear", isSideRouter: true, congestionControl: "cubic",
-      defaultQdisc: "fq_codel", availableQdiscs: ["fq_codel", "fq", "sfq", "cake"], rpFilter: 1, conntrackCount: 0,
-      mtuFixEnabled: false, flowOffloading: 1, packetSteering: true, lanIface: "br-lan", wanMtu: 1492
-    });
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
-  }
+
+it.skipIf(!hasSh)("reads the first up physical br-lan member and overlay with POSIX sh", async () => {
+  const stdout = await runFixture(ROUTER_INSPECT_SCRIPT, routerFiles, routerStubs);
+  expect(parseRouterSnapshot(stdout)).toEqual({
+    osFamily: "openwrt", distro: "ImmortalWrt 23.05.4", arch: "aarch64", kernel: "6.1.70",
+    cpuCores: 2, ramMb: 2048, sshDaemon: "dropbear", isSideRouter: true, congestionControl: "cubic",
+    defaultQdisc: "fq_codel", availableQdiscs: ["fq_codel", "fq", "sfq", "cake"], rpFilter: 1, conntrackCount: 0,
+    mtuFixEnabled: false, flowOffloading: 1, packetSteering: true, lanIface: "br-lan", wanMtu: 1492,
+    hostname: "nano-1", cpuModel: "FriendlyElec NanoPi R5S", loadAvg: "0.18, 0.12, 0.09", uptimeSec: 901,
+    ramUsedMb: 640, swapMb: 256, swapUsedMb: 64, diskTotalMb: 4096, diskUsedMb: 1024, diskAvailMb: 3072,
+    diskUsedPct: 25, overlayAvailMb: 800, netIface: "br-lan", linkSpeedMbps: 2500, linkDuplex: "full",
+    linkState: "up", nicDriver: "r8169", lanIp: "192.0.2.2", wanIp: "192.0.2.2", gatewayIp: "192.0.2.1",
+    firewallBackend: "fw4-nftables"
+  });
+});
+
+it.skipIf(!hasSh)("uses a routed WAN, LAN address fallback and device-tree model with POSIX sh", async () => {
+  const stdout = await runFixture(ROUTER_INSPECT_SCRIPT, {
+    ...routerFiles, "tmp/sysinfo/model": "", "proc/net/route": "eth1 00000000 016433C6\n",
+    "sys/class/net/eth1/speed": "1000\n", "proc/meminfo": "MemTotal: 2048 kB\nMemAvailable: 4096 kB\n"
+  }, routerStubs + "\nuci() { return 1; }\n");
+  expect(parseRouterSnapshot(stdout)).toMatchObject({
+    hostname: "fallback", cpuModel: "Alternative board", ramUsedMb: 0, linkSpeedMbps: 1000, netIface: "eth1",
+    gatewayIp: "198.51.100.1", lanIp: "192.0.2.2", wanIp: "198.51.100.5"
+  });
 });

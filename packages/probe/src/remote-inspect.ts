@@ -1,15 +1,40 @@
 import type { RemoteSystemSnapshot } from "@vps-smooth/core";
 import type { CommandRunner } from "./command.js";
+import { address, choice, commonTelemetry, integer, snapshotFields } from "./inspect-common.js";
+import { defaultRoute, firewallFallback, linkStats, systemStats } from "./inspect-shell.js";
 import { runSshCommand, type SshConnectionInput, type SshProcessRunner } from "./ssh-auth.js";
 
 /** Static POSIX sh. Only emit selected fields, never entire configs or command diagnostics. */
 export const REMOTE_INSPECT_SCRIPT = [
   `printf 'ARCH=%s\\nKERNEL=%s\\n' "$(uname -m)" "$(uname -r)"`,
-  `awk '/^MemTotal:/ {printf "RAM_MB=%.0f\\n",$2/1024}' /proc/meminfo`,
+  systemStats,
+  String.raw`awk '/^NAME=/ {fallback=$0} /^PRETTY_NAME=/ {name=$0}
+    END {if (!name) name=fallback; sub(/^[^=]*=/,"",name); gsub(/["\047]/,"",name); print "DISTRO=" name}'
+    /etc/os-release 2>/dev/null`,
+  String.raw`printf 'HOSTNAME=%s\n' "$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null)"`,
+  `model=$(cpu_from_proc)`,
+  `if [ -z "$model" ]; then model=$(board_model /proc/device-tree/model); fi`,
+  String.raw`printf 'CPU_MODEL=%s\n' "$model"`,
   `if sizes=$(swapon --show --bytes --noheadings --output SIZE 2>/dev/null); then ` +
     `printf '%s\\n' "$sizes" | awk '{n+=$1} END {printf "SWAP_MB=%.0f\\n",n/1048576}'; ` +
     `else awk '/^SwapTotal:/ {printf "SWAP_MB=%.0f\\n",$2/1024}' /proc/meminfo; fi`,
-  `df -Pk / | awk 'NR==2 {printf "DISK_TOTAL_GB=%.0f\\nDISK_USED_PCT=%d\\n",$2/1048576,$5}'`,
+  String.raw`df -Pk / | awk 'NR==2 {
+    printf "DISK_TOTAL_GB=%.0f\nDISK_USED_PCT=%d\n",$2/1048576,$5;
+    printf "DISK_USED_GB=%.1f\nDISK_AVAIL_GB=%.1f\n",$3/1048576,$4/1048576
+  }'`,
+  defaultRoute,
+  String.raw`if valid_iface "$iface"; then
+    link=$iface;
+    ${linkStats};
+    printf 'NET_MTU=%s\n' "$(cat "/sys/class/net/$iface/mtu" 2>/dev/null)";
+    printf 'IPV4_ADDR=%s\n' "$(ipv4 "$iface")";
+    ip -6 addr show dev "$iface" scope global 2>/dev/null |
+      awk '$1=="inet6" {split($2,a,"/"); print "IPV6_ADDR=" a[1]; exit}';
+    printf 'GATEWAY_IP=%s\n' "$gateway_ip";
+  fi`,
+  `if command -v ufw >/dev/null 2>&1; then firewall=ufw;
+  elif command -v firewall-cmd >/dev/null 2>&1 || command -v firewalld >/dev/null 2>&1; then firewall=firewalld;
+  ${firewallFallback}`,
   `echo "CONGESTION_CONTROL=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)"`,
   `echo "AVAILABLE_CONGESTION=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null)"`,
   `echo "DEFAULT_QDISC=$(sysctl -n net.core.default_qdisc 2>/dev/null)"`,
@@ -27,7 +52,7 @@ export const REMOTE_INSPECT_SCRIPT = [
   `if grep -Eqi 'oracle ?cloud|^oci' /sys/class/dmi/id/chassis_asset_tag 2>/dev/null || ` +
     `command -v oracle-cloud-agent >/dev/null 2>&1 || [ -d /etc/oracle-cloud-agent ]; ` +
     `then echo IS_OCI=1; elif [ -r /sys/class/dmi/id/chassis_asset_tag ]; then echo IS_OCI=0; fi`
-].join("; ");
+].join("; ").replace(/\s*\n\s*/g, " ");
 
 function numeric(value?: string, min = 0, max = Number.MAX_SAFE_INTEGER) {
   if (!value || !/^\d+(?:\.\d+)?$/.test(value)) return;
@@ -41,15 +66,14 @@ function flag(value?: string) {
 }
 
 export function parseRemoteSnapshot(stdout: string): RemoteSystemSnapshot {
-  const fields = new Map<string, string>();
-  for (const line of stdout.split(/\r?\n/)) {
-    const pair = line.trim().match(/^([A-Z_]+)=(.+)$/);
-    if (pair && pair[2]!.trim()) fields.set(pair[1]!, pair[2]!.trim());
-  }
+  const fields = snapshotFields(stdout);
+  const distro = fields.get("DISTRO");
   const kernel = fields.get("KERNEL");
   const version = kernel?.match(/^(\d+)\.(\d+)\b/);
   const sshPort = numeric(fields.get("SSH_PORT"), 1, 65535);
   const snapshot: RemoteSystemSnapshot = {
+    ...commonTelemetry(fields),
+    distro: distro && distro.length <= 256 ? distro : undefined,
     arch: fields.get("ARCH"),
     kernel,
     kernelMajor: numeric(version?.[1]),
@@ -57,7 +81,13 @@ export function parseRemoteSnapshot(stdout: string): RemoteSystemSnapshot {
     ramMb: numeric(fields.get("RAM_MB")),
     swapMb: numeric(fields.get("SWAP_MB")),
     diskTotalGb: numeric(fields.get("DISK_TOTAL_GB")),
+    diskUsedGb: numeric(fields.get("DISK_USED_GB")),
+    diskAvailGb: numeric(fields.get("DISK_AVAIL_GB")),
     diskUsedPct: numeric(fields.get("DISK_USED_PCT"), 0, 100),
+    netMtu: integer(fields.get("NET_MTU"), 68, 65535),
+    ipv4Addr: address(fields.get("IPV4_ADDR")),
+    ipv6Addr: address(fields.get("IPV6_ADDR"), 6),
+    firewallBackend: choice(fields.get("FIREWALL_BACKEND"), "ufw", "firewalld", "nftables", "iptables", "none"),
     congestionControl: fields.get("CONGESTION_CONTROL"),
     availableCongestion: fields.get("AVAILABLE_CONGESTION")?.split(/\s+/),
     defaultQdisc: fields.get("DEFAULT_QDISC"),

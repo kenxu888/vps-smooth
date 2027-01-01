@@ -5,6 +5,7 @@ import {
   probeHost, probeMany, type CommandRunner, type DnsLookup
 } from "../src/index.js";
 import { closedPort, listen } from "./loopback.js";
+import { hasSh, runFixture } from "./inspect-fixture.js";
 
 const local = "127.0.0.1";
 const addresses = [{ family: 6, address: "::1" }, { family: 4, address: local }];
@@ -163,6 +164,42 @@ JOURNAL_USED_MB=72
 IS_OCI=1`;
 
 describe("read-only SSH calibration", () => {
+  it("parses the optional VPS telemetry, including IPv4 and IPv6 field names", () => {
+    const telemetry = [
+      "DISTRO=Debian GNU/Linux 12 (bookworm)", "HOSTNAME=vm-01.example", "CPU_MODEL=AMD EPYC 7B13 64-Core Processor",
+      "CPU_CORES=4", "LOAD_AVG=0.12, 0.08, 0.05", "UPTIME_SEC=43200", "RAM_USED_MB=512", "SWAP_USED_MB=0",
+      "DISK_USED_GB=39.5", "DISK_AVAIL_GB=7.5", "NET_IFACE=ens3", "LINK_SPEED_MBPS=1000", "LINK_DUPLEX=Full",
+      "LINK_STATE=up", "NIC_DRIVER=virtio_net", "NET_MTU=1500", "IPV4_ADDR=192.0.2.9", "IPV6_ADDR=2001:db8::9",
+      "GATEWAY_IP=192.0.2.1", "FIREWALL_BACKEND=ufw", "SSH_DAEMON=openssh"
+    ];
+    for (const line of telemetry) expect(REMOTE_INSPECT_SCRIPT).toContain(line.split("=")[0] + "=");
+    expect(parseRemoteSnapshot([amd, ...telemetry].join("\r\n"))).toEqual({
+      ...parseRemoteSnapshot(amd), distro: "Debian GNU/Linux 12 (bookworm)", hostname: "vm-01.example",
+      cpuModel: "AMD EPYC 7B13 64-Core Processor", cpuCores: 4, loadAvg: "0.12, 0.08, 0.05", uptimeSec: 43200,
+      ramUsedMb: 512, swapUsedMb: 0, diskUsedGb: 39.5, diskAvailGb: 7.5, netIface: "ens3", linkSpeedMbps: 1000,
+      linkDuplex: "full", linkState: "up", nicDriver: "virtio_net", netMtu: 1500, ipv4Addr: "192.0.2.9",
+      ipv6Addr: "2001:db8::9", gatewayIp: "192.0.2.1", firewallBackend: "ufw", sshDaemon: "openssh"
+    });
+  });
+
+  it("ignores invalid telemetry without hiding valid zero measurements", () => {
+    expect(parseRemoteSnapshot([
+      "DISTRO=Linux\u001b[33m", "CPU_MODEL=cpu\0model", "HOSTNAME=bad host", "CPU_CORES=0", "LOAD_AVG=1, 2, -3",
+      "UPTIME_SEC=1.5", "RAM_USED_MB=-10", "SWAP_USED_MB=9007199254740992", "DISK_USED_GB=nan", "DISK_AVAIL_GB=0.0",
+      "NET_IFACE=../dev", "LINK_DUPLEX=other", "LINK_STATE=unknown", "NIC_DRIVER=path/name", "NET_MTU=65536",
+      "IPV4_ADDR=300.0.0.1", "IPV6_ADDR=fe80::2%eth0", "GATEWAY_IP=::1", "SSH_DAEMON=other", "FIREWALL_BACKEND=fw4"
+    ].join("\n"))).toStrictEqual({ diskAvailGb: 0 });
+  });
+
+  it("limits link speeds to known positive integer values", () => {
+    for (const speed of [1, 1000, 2500, 65534, 100000, 200000, 400000]) {
+      expect(parseRemoteSnapshot(`LINK_SPEED_MBPS=${speed}`)).toEqual({ linkSpeedMbps: speed });
+    }
+    for (const speed of [-1, 0, 0.5, 65535, 65536, 99999, 300000, 400001]) {
+      expect(parseRemoteSnapshot(`LINK_SPEED_MBPS=${speed}`)).toStrictEqual({});
+    }
+  });
+
   it("parses the OCI AMD micro including real zeros", () => {
     const result = parseRemoteSnapshot(amd.replaceAll("\n", "\r\n"));
     expect(result).toEqual({
@@ -233,3 +270,66 @@ describe("read-only SSH calibration", () => {
     })).rejects.toThrow(/^Unable to complete SSH inspection$/);
   });
 });
+
+const vpsFiles = {
+  "etc/os-release": 'NAME="Debian"\nPRETTY_NAME="Debian GNU/Linux 12"\n',
+  "proc/cpuinfo": "processor : 0\nmodel name : Fixture CPU\n",
+  "proc/meminfo": "MemTotal: 2097152 kB\nMemAvailable: 1572864 kB\nMemFree: 0 kB\nSwapTotal: 1024 kB\nSwapFree: 4096 kB\n",
+  "proc/loadavg": "0.12 0.08 0.05 1/30 99\n", "proc/uptime": "42.95 123.45\n",
+  "sys/class/net/ens3/mtu": "1500\n", "sys/class/net/ens3/speed": "1000\n",
+  "sys/class/net/ens3/duplex": "Full\n", "sys/class/net/ens3/operstate": "up\n"
+};
+
+const vpsStubs = `
+uname() { if [ "$1" = -m ]; then echo x86_64; else echo 6.8.1; fi; }
+hostname() { echo vm-01; }
+nproc() { echo 4; }
+swapon() { return 1; }
+pidof() { [ "$1" = sshd ]; }
+sshd() { echo 'port 22'; }
+ufw() { :; }
+iptables() { :; }
+sysctl() { return 1; }
+journalctl() { :; }
+readlink() { echo ../../../drivers/virtio_net; }
+df() {
+  [ "$*" = "-Pk /" ] || return 1
+  echo 'Filesystem 1024-blocks Used Available Capacity Mounted'
+  echo 'root 10485760 3670016 6815744 35% /'
+}
+ip() {
+  case "$*" in
+    "route show default") echo 'default via 192.0.2.2 dev eth1 metric 200'
+                         echo 'default via 192.0.2.1 dev ens3 metric 10' ;;
+    "-4 addr show dev ens3 scope global") echo '    inet 192.0.2.7/24 scope global ens3' ;;
+    "-6 addr show dev ens3 scope global") echo '    inet6 2001:db8::7/64 scope global' ;;
+    *) return 1 ;;
+  esac
+}
+`;
+
+it.skipIf(!hasSh)("executes the one-line VPS command with POSIX sh", async () => {
+  const stdout = await runFixture(REMOTE_INSPECT_SCRIPT, vpsFiles, vpsStubs);
+  expect(parseRemoteSnapshot(stdout)).toMatchObject({
+    arch: "x86_64", kernel: "6.8.1", distro: "Debian GNU/Linux 12", hostname: "vm-01", cpuModel: "Fixture CPU",
+    cpuCores: 4, loadAvg: "0.12, 0.08, 0.05", uptimeSec: 42, ramMb: 2048, ramUsedMb: 512, swapMb: 1, swapUsedMb: 0,
+    diskTotalGb: 10, diskUsedPct: 35, diskUsedGb: 3.5, diskAvailGb: 6.5, netIface: "ens3", linkSpeedMbps: 1000,
+    linkDuplex: "full", linkState: "up", nicDriver: "virtio_net", netMtu: 1500, ipv4Addr: "192.0.2.7",
+    ipv6Addr: "2001:db8::7", gatewayIp: "192.0.2.1", firewallBackend: "ufw", sshDaemon: "openssh", sshPort: 22
+  });
+});
+
+it.skipIf(!hasSh)("uses VPS fallbacks and suppresses unknown speeds in raw shell output", async () => {
+  for (const speed of [-1, 0, 65535, 80000, 100000]) {
+    const stdout = await runFixture(REMOTE_INSPECT_SCRIPT, {
+      ...vpsFiles, "etc/os-release": "NAME='Linux'\n", "proc/cpuinfo": "processor : 0\n",
+      "proc/device-tree/model": "Board Model\0", "proc/sys/kernel/hostname": "vm-02\n",
+      "sys/class/net/ens3/speed": `${speed}\n`, "proc/net/route": "ens3 00000000 010200C0\n"
+    }, vpsStubs + "\nhostname() { return 1; }\nip() { return 1; }\nnproc() { return 1; }\n");
+    expect(parseRemoteSnapshot(stdout)).toMatchObject({
+      hostname: "vm-02", distro: "Linux", cpuModel: "Board Model", cpuCores: 1, gatewayIp: "192.0.2.1"
+    });
+    if (speed === 100000) expect(stdout).toContain("LINK_SPEED_MBPS=100000\n");
+    else expect(stdout).not.toContain("LINK_SPEED_MBPS=");
+  }
+}, 15000);
