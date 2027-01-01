@@ -1,4 +1,6 @@
 export type Locale = "zh" | "en";
+export type LinkDuplex = "full" | "half" | "unknown";
+export type LinkState = "up" | "down" | "unknown";
 export type Severity = "error" | "warning" | "info";
 export type AuditCategory = "latency" | "stability" | "mtu" | "oci" | "ssh" | "security" | "router";
 export type Grade = "A" | "B" | "C" | "D" | "F";
@@ -89,19 +91,40 @@ export interface PmtuProbe {
 }
 
 export interface RemoteSystemSnapshot {
+  distro?: string;
+  hostname?: string;
   arch?: string;
   kernel?: string;
   kernelMajor?: number;
   kernelMinor?: number;
+  cpuModel?: string;
+  cpuCores?: number;
+  loadAvg?: string;
+  uptimeSec?: number;
   ramMb?: number;
+  ramUsedMb?: number;
   swapMb?: number;
+  swapUsedMb?: number;
   diskTotalGb?: number;
+  diskUsedGb?: number;
+  diskAvailGb?: number;
   diskUsedPct?: number;
+  netIface?: string;
+  linkSpeedMbps?: number;
+  linkDuplex?: LinkDuplex;
+  linkState?: LinkState;
+  nicDriver?: string;
+  netMtu?: number;
+  ipv4Addr?: string;
+  ipv6Addr?: string;
+  gatewayIp?: string;
   congestionControl?: string;
   availableCongestion?: string[];
   defaultQdisc?: string;
   mtuProbing?: number;
   hasIptablesReject?: boolean;
+  firewallBackend?: "nftables" | "iptables" | "ufw" | "firewalld" | "none";
+  sshDaemon?: "openssh" | "dropbear" | "unknown";
   sshPort?: number;
   passwordAuthEnabled?: boolean;
   rootLoginPolicy?: string;
@@ -112,11 +135,24 @@ export interface RemoteSystemSnapshot {
 export interface RouterSystemSnapshot {
   osFamily?: "openwrt" | "linux";
   distro?: string;
+  hostname?: string;
   arch?: string;
   kernel?: string;
   ramMb?: number;
+  ramUsedMb?: number;
+  swapMb?: number;
+  swapUsedMb?: number;
+  diskTotalMb?: number;
+  diskUsedMb?: number;
+  diskAvailMb?: number;
+  diskUsedPct?: number;
+  overlayAvailMb?: number;
+  cpuModel?: string;
   cpuCores?: number;
+  loadAvg?: string;
+  uptimeSec?: number;
   sshDaemon?: "dropbear" | "openssh" | "unknown";
+  firewallBackend?: "fw4-nftables" | "fw3-iptables" | "nftables" | "iptables" | "none";
   isSideRouter?: boolean;
   congestionControl?: string;
   availableCongestion?: string[];
@@ -130,7 +166,15 @@ export interface RouterSystemSnapshot {
   mtuFixEnabled?: boolean;
   flowOffloading?: number;
   packetSteering?: boolean;
+  netIface?: string;
+  linkSpeedMbps?: number;
+  linkDuplex?: LinkDuplex;
+  linkState?: LinkState;
+  nicDriver?: string;
   lanIface?: string;
+  lanIp?: string;
+  wanIp?: string;
+  gatewayIp?: string;
   wanMtu?: number;
 }
 
