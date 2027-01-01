@@ -10,10 +10,9 @@ import {
 import { devices } from "./plans.js";
 import { readReports, routerSnapshot, snapshot } from "./reports.js";
 import {
-  active, connecting, example, extraPorts, loadReports, post, request, resetConnection, setProfile, stripSurroundingQuotes,
+  ApiError, active, connecting, example, extraPorts, loadReports, post, request, resetConnection, setProfile, stripSurroundingQuotes,
   syncVpsRemote, type Device, type Preview, type State, type TuningAction
 } from "./state.js";
-import { translate, type T } from "./ui.js";
 
 export type Passwords = Partial<Record<Device, string>>;
 
@@ -36,11 +35,6 @@ function connection(s: State, device: Device, passwords: Passwords) {
     return { ...conn, password: passwords[device] };
   }
   return conn;
-}
-
-export function loginError(t: T) {
-  return t("请检查 IP、端口、用户名以及本机免密/私钥/密码是否正确。",
-    "Check the IP address, port, username and SSH agent, key file or password.");
 }
 
 function recordRouterInspection(s: State, input: unknown, target: string) {
@@ -73,11 +67,19 @@ export async function connectDevice(s: State, device: Device, passwords: Passwor
     }
     s.vpsRemote = remote;
     s.connStatus.vps = { state: "connected", target: endpoint };
-  } catch {
+  } catch (err) {
     if (s.connStatus[device] !== pending) return;
     resetConnection(s, device);
-    s.connStatus[device] = { state: "error", error: loginError(translate(s.locale)) };
+    const errorCode = err instanceof ApiError && err.errorCode ? err.errorCode : "unknown";
+    s.connStatus[device] = { state: "error", errorCode };
   }
+}
+
+export async function resetHostKeyAndConnect(s: State, device: Device, passwords: Passwords) {
+  const { host, port } = target(s, device);
+  const previous = s.connStatus[device];
+  await post(s, "reset-host-key", { host, port });
+  if (s.connStatus[device] === previous) await connectDevice(s, device, passwords);
 }
 
 export async function pickKeyFile(s: State, device: Device) {
@@ -270,6 +272,9 @@ export async function runTuning(s: State, action: TuningAction, passwords: Passw
   s.showResult = false;
   s.showHelp = false;
   try {
+    if (action === "reset-host-key-vps" || action === "reset-host-key-router") {
+      return await resetHostKeyAndConnect(s, action === "reset-host-key-vps" ? "vps" : "router", passwords);
+    }
     if (action === "pick-key-vps" || action === "pick-key-router") {
       return await pickKeyFile(s, action === "pick-key-vps" ? "vps" : "router");
     }

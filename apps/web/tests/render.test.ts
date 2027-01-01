@@ -8,11 +8,11 @@ import { findingResults } from "../src/audit.js";
 import { artifact, highlight } from "../src/config.js";
 import { modeText, render } from "../src/render.js";
 import { fileTabs, simulateTuning, tuningPlan } from "../src/plans.js";
-import { connectDevice, pickKeyFile, runTuning } from "../src/tuning.js";
+import { connectDevice, pickKeyFile, resetHostKeyAndConnect, runTuning } from "../src/tuning.js";
 import { escape } from "../src/ui.js";
 import { parseBootstrap, readReports, routerSnapshot, snapshot } from "../src/reports.js";
 import {
-  active, chooseRank, comparison, createState, currentPlan, difference, files, loadReports,
+  ApiError, active, chooseRank, comparison, createState, currentPlan, difference, files, loadReports, post,
   resetConnection, runLocal, selectNode, selectPreset, setProfile, simulate, stripSurroundingQuotes, views
 } from "../src/state.js";
 
@@ -233,6 +233,24 @@ describe("reports and comparisons", () => {
 });
 
 describe("CLI bootstrap and POST contracts", () => {
+  it("recognizes SSH codes in HTTP and application failures and handles missing or malformed JSON", async () => {
+    const s = createState(bootstrap());
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: "Refused", errorCode: "connection-refused" }, { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ ok: false, error: {}, errorCode: "timeout" }))
+      .mockResolvedValueOnce(new Response("Unavailable", { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(post(s, "inspect", {})).rejects.toMatchObject({
+      name: "ApiError", message: "Refused", errorCode: "connection-refused"
+    });
+    await expect(post(s, "inspect", {})).rejects.toMatchObject({
+      name: "ApiError", message: "Operation failed", errorCode: "timeout"
+    });
+    await expect(post(s, "inspect", {})).rejects.toThrow("Request failed");
+    await expect(post(s, "inspect", {})).rejects.toThrow("Operation failed");
+  });
+
   it("rejects invalid bootstraps and prevents offline requests", async () => {
     for (const text of [null, "", "{", "{}", '{"mode":"offline"}',
       '{"mode":"local","apiBase":"//example.invalid"}']) expect(parseBootstrap(text)).toBeUndefined();
@@ -463,6 +481,97 @@ describe("device login and telemetry", () => {
     expect(render(s)).toContain("2.5 Gbps (2500 Mbps) · Full duplex");
   });
 
+  it.each([
+    ["host-key-changed", "远端主机 SSH 指纹已变更（路由器重刷固件或 VPS 重装系统后常见），本机 known_hosts 拒绝连接。",
+      "Remote SSH host key has changed (common after flashing OpenWrt or rebuilding a VPS)."],
+    ["auth-failed", "SSH 身份验证被拒绝：请检查用户名、密码或私钥是否匹配（OpenWrt 请确认已允许密码登录）。",
+      "SSH authentication failed. Check username, password, or private key."],
+    ["connection-refused", "目标端口拒绝连接：请检查端口号以及设备上的 SSH / Dropbear 服务是否已开启。",
+      "Connection refused. Verify the port and ensure sshd or Dropbear is running."],
+    ["timeout", "连接超时：目标 IP 不可达或防火墙拦截了该端口。",
+      "Connection timed out. Target may be unreachable or blocked by a firewall."],
+    ["host-unreachable", "无法解析或到达目标地址：请检查 IP / 主机名与本机网络连接。",
+      "Host unreachable or DNS lookup failed. Check the address and network."],
+    ["key-permissions", "本机私钥文件权限过宽，OpenSSH 拒绝加载（Windows 可用 icacls 收紧为仅当前用户可读）。",
+      "Private key permissions are too open for OpenSSH."],
+    ["ssh-not-found", "本机未找到 ssh 客户端，请先启用系统 OpenSSH 客户端。",
+      "Local ssh client not found. Enable OpenSSH Client on this computer."],
+    ["unknown", "请检查 IP、端口、用户名以及本机免密/私钥/密码是否正确。",
+      "Check IP, port, username and authentication settings."]
+  ])("localizes %s from the code alone and only offers a reset for a changed host key", async (errorCode, zh, en) => {
+    const s = connected("dual-sync");
+    const detail = crypto.randomUUID();
+    vi.stubGlobal("fetch", api({ ok: false, error: detail, errorCode }));
+    await connectDevice(s, "router", {});
+    expect(s.connStatus.router).toEqual({ state: "error", errorCode });
+    expect(JSON.stringify(s).includes(detail)).toBe(false);
+    for (const locale of ["zh", "en"] as const) {
+      s.locale = locale;
+      const html = render(s);
+      expect(html.includes(detail)).toBe(false);
+      const banner = html.match(/<div class="connError error" role="alert">([\s\S]*?)<\/div>/)?.[1];
+      expect(banner).toContain(`<span>${locale === "zh" ? zh : en}</span>`);
+      if (errorCode === "host-key-changed") {
+        expect(banner).toContain('data-action="reset-host-key-router"');
+        expect(banner).toContain(locale === "zh" ? "清除旧指纹并重连" : "Reset host key & retry");
+        expect(html).not.toContain('data-action="reset-host-key-vps"');
+      } else expect(html).not.toContain("reset-host-key-");
+    }
+  });
+
+  it("falls back safely for unsupported or non-string error codes", async () => {
+    const s = connected("vps-only");
+    for (const errorCode of ["constructor", ["host-key-changed"]]) {
+      vi.stubGlobal("fetch", api({ ok: false, errorCode }));
+      await connectDevice(s, "vps", {});
+      expect(s.connStatus.vps).toEqual({ state: "error", errorCode: "unknown" });
+      expect(render(s)).not.toContain("reset-host-key-");
+    }
+  });
+
+  it.each(["key", "password"] as const)("handles missing %s input without sending a request", async mode => {
+    const s = connected("vps-only");
+    s.authMode = mode;
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await connectDevice(s, "vps", {});
+    expect(s.connStatus.vps).toEqual({ state: "error", errorCode: "unknown" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("skips the retry when the target changes during a reset", async () => {
+    const s = connected("vps-only");
+    s.connStatus.vps = { state: "error", errorCode: "host-key-changed" };
+    const fetch = api({});
+    vi.stubGlobal("fetch", fetch);
+    const reset = resetHostKeyAndConnect(s, "vps", {});
+    s.host = "replacement.example.invalid";
+    resetConnection(s, "vps");
+    await reset;
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(s.connStatus.vps.state).toBe("idle");
+  });
+
+  it("validates the reset target and keeps the diagnosis when clearing the key fails", async () => {
+    const s = connected("dual-sync");
+    s.connStatus.router = { state: "error", errorCode: "host-key-changed" };
+    const fetch = api({ ok: false, errorCode: "unknown" });
+    vi.stubGlobal("fetch", fetch);
+    s.router.port = 0;
+    await expect(resetHostKeyAndConnect(s, "router", {})).rejects.toThrow();
+    s.router.port = 2222;
+    s.router.host = " ";
+    await expect(resetHostKeyAndConnect(s, "router", {})).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+    s.router.host = "gateway.example.invalid";
+    const reset = runTuning(s, "reset-host-key-router", {});
+    expect(s.busy).toBe("reset-host-key-router");
+    await expect(reset).rejects.toBeInstanceOf(ApiError);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(s.busy).toBeUndefined();
+    expect(s.connStatus.router).toEqual({ state: "error", errorCode: "host-key-changed" });
+  });
+
   it("drops a pending response when its connection was reset and never stores raw failures", async () => {
     const s = connected("dual-sync");
     const fetch = api({ snapshot: vps });
@@ -476,8 +585,8 @@ describe("device login and telemetry", () => {
     s.router.authMode = "password";
     fetch.mockRejectedValueOnce(Error(ephemeral));
     await connectDevice(s, "router", { router: ephemeral });
-    expect(s.connStatus.router.state).toBe("error");
-    expect(s.connStatus.router.error).toContain("请检查 IP");
+    expect(s.connStatus.router).toEqual({ state: "error", errorCode: "unknown" });
+    expect(render(s)).toContain("请检查 IP");
     expect((JSON.stringify(s) + render(s)).includes(ephemeral)).toBe(false);
   });
 });

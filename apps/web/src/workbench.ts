@@ -1,8 +1,7 @@
 import { ROUTER_PROFILES, analyzeRouterAndPlan, type RouterProfileId, type TuningMode } from "@vps-smooth/core";
 import { renderRouterSpecs, renderVpsSpecs } from "./device-specs.js";
 import { devices, routerState, tuningPlan } from "./plans.js";
-import type { Device, State } from "./state.js";
-import { loginError } from "./tuning.js";
+import type { Device, SshErrorCode, State } from "./state.js";
 import { activeClass, button, escape, field, finding, heading, icon, selected, toggle, type T } from "./ui.js";
 
 export function connectionActions(s: State, device: Device, t: T) {
@@ -16,6 +15,44 @@ export function connectionActions(s: State, device: Device, t: T) {
   const label = connected ? t("重新连接", "Reconnect") : state === "connecting" ? labels.connecting : t("连接登录", "Connect");
   return `<span class="badge connBadge ${tone}" role="status">${labels[state]}</span>
     ${button("connect-" + device, label, connected ? "reset" : "terminal", connected ? "" : "primary", state === "connecting")}`;
+}
+
+function loginError(t: T, code?: SshErrorCode) {
+  switch (code) {
+    case "host-key-changed":
+      return t("远端主机 SSH 指纹已变更（路由器重刷固件或 VPS 重装系统后常见），本机 known_hosts 拒绝连接。",
+        "Remote SSH host key has changed (common after flashing OpenWrt or rebuilding a VPS).");
+    case "auth-failed":
+      return t("SSH 身份验证被拒绝：请检查用户名、密码或私钥是否匹配（OpenWrt 请确认已允许密码登录）。",
+        "SSH authentication failed. Check username, password, or private key.");
+    case "connection-refused":
+      return t("目标端口拒绝连接：请检查端口号以及设备上的 SSH / Dropbear 服务是否已开启。",
+        "Connection refused. Verify the port and ensure sshd or Dropbear is running.");
+    case "timeout":
+      return t("连接超时：目标 IP 不可达或防火墙拦截了该端口。",
+        "Connection timed out. Target may be unreachable or blocked by a firewall.");
+    case "host-unreachable":
+      return t("无法解析或到达目标地址：请检查 IP / 主机名与本机网络连接。",
+        "Host unreachable or DNS lookup failed. Check the address and network.");
+    case "key-permissions":
+      return t("本机私钥文件权限过宽，OpenSSH 拒绝加载（Windows 可用 icacls 收紧为仅当前用户可读）。",
+        "Private key permissions are too open for OpenSSH.");
+    case "ssh-not-found":
+      return t("本机未找到 ssh 客户端，请先启用系统 OpenSSH 客户端。",
+        "Local ssh client not found. Enable OpenSSH Client on this computer.");
+    default:
+      return t("请检查 IP、端口、用户名以及本机免密/私钥/密码是否正确。",
+        "Check IP, port, username and authentication settings.");
+  }
+}
+
+function connectionError(s: State, device: Device, t: T) {
+  const { state, errorCode } = s.connStatus[device];
+  if (state !== "error") return "";
+  const retry = errorCode === "host-key-changed"
+    ? button(`reset-host-key-${device}`, t("清除旧指纹并重连", "Reset host key & retry"), "reset", "", !!s.busy)
+    : "";
+  return `<div class="connError error" role="alert"><span>${loginError(t, errorCode)}</span>${retry}</div>`;
 }
 
 function keyEntry(s: State, device: Device, t: T) {
@@ -62,7 +99,7 @@ function connectionCard(s: State, device: Device, t: T) {
           <span class="control"><input type="password" autocomplete="new-password" spellcheck="false" data-password="${device}"></span></label>` : ""}
     </div>
     ${conn.authMode === "key" ? keyEntry(s, device, t) : ""}
-    ${state === "error" ? `<p class="loginError error" role="alert">${loginError(t)}</p>` : ""}
+    ${connectionError(s, device, t)}
     ${state === "connected" && vps && s.vpsRemote ? renderVpsSpecs(s.vpsRemote, t) : ""}
     ${state === "connected" && !vps && s.snapshot ? renderRouterSpecs(s.snapshot, t) : ""}
   </article>`;
