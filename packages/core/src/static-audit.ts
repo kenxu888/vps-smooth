@@ -3,6 +3,8 @@ import { bufferCapBytes } from "./bdp.js";
 import { getVpsProfile } from "./profiles.js";
 import { finding } from "./rules.js";
 
+const firewallFlush = /(?:^|\s|\/)ip6?tables(?:-legacy|-nft)?\s+(?:\S+\s+)*(?:-F|--flush)(?:\s|$)/;
+
 function lines(content: string) {
   return content.split(/\r?\n/).map((text, i) => ({
     line: i + 1, text: text.replace(/#.*/, "").trim()
@@ -17,7 +19,7 @@ export function auditSysctlText(content: string, profileId: VpsProfileId): Audit
   for (const { text, line } of lines(content)) {
     // Check each command separately so a later flush cannot hide behind an allow rule.
     for (const command of text.split(/[;&|]/)) {
-      if (/(?:^|\s|\/)ip6?tables(?:-legacy|-nft)?\s+(?:\S+\s+)*(?:-F|--flush)(?:\s|$)/.test(command)) {
+      if (firewallFlush.test(command)) {
         findings.push({
           ...finding("VS-OCI-003", "#" + line, "error"),
           title: "Firewall flush", titleZh: "清空防火墙",
@@ -52,6 +54,55 @@ export function auditSysctlText(content: string, profileId: VpsProfileId): Audit
       findings.push(finding("VS-OCI-004", where));
     } else if (key === "net.ipv4.tcp_mtu_probing" && value === "0") {
       findings.push(finding("VS-SEC-003", where));
+    }
+  }
+  return findings;
+}
+
+// Join shell continuations while keeping the first physical line for diagnostics.
+function* routerCommands(content: string) {
+  let pending = "";
+  let start = 1;
+  for (const [index, raw] of content.split(/\r?\n/).entries()) {
+    if (!pending) start = index + 1;
+    // A comment ends the physical line even if it ends in a backslash.
+    const text = pending + raw.replace(/"[^"]*"|'[^']*'|(?:^|\s)#.*/g,
+      part => part.trimStart().startsWith("#") ? "" : part);
+    if (text.endsWith("\\")) {
+      pending = text.slice(0, -1);
+      continue;
+    }
+    pending = "";
+    for (const part of text.split(/[;&|]/)) {
+      const command = part.replace(/['"]/g, "").trim();
+      if (command) yield { command, line: start };
+    }
+  }
+}
+
+/** Static script diagnostics are separate from the scored snapshot rules. Never echo script contents. */
+export function auditRouterScriptText(content: string): AuditFinding[] {
+  const findings: AuditFinding[] = [];
+  function reject(line: number, title: string, titleZh: string, message: string, messageZh: string) {
+    findings.push({
+      ruleId: "VS-RTR-SCRIPT", severity: "error", category: "router", evidence: "#" + line,
+      title, titleZh, message, messageZh,
+      recommendation: "Remove this command and preserve the existing router configuration.",
+      recommendationZh: "删除该命令并保留路由器现有配置。"
+    });
+  }
+  for (const { command, line } of routerCommands(content)) {
+    if (firewallFlush.test(command)) {
+      reject(line, "Firewall flush", "清空防火墙",
+        "Flushing rules can interrupt SSH and expose services.", "清空规则可能中断 SSH 并暴露服务。");
+    }
+    if (/(?:^|\s|\/)uci\s+(?:\S+\s+)*(?:set\s+network\.lan\.(?:ipaddr|gateway)|delete\s+network\.lan)(?=[.=\s]|$)/.test(command)) {
+      reject(line, "LAN configuration change", "修改 LAN 配置",
+        "Changing or deleting the LAN configuration can cut off router access.", "修改或删除 LAN 配置可能导致路由器失联。");
+    }
+    if (/(?:^|\s)(?:\/(?:usr\/)?s?bin\/)?passwd(?:\s|$)/.test(command)) {
+      reject(line, "Password change", "修改密码",
+        "Changing a password may lock out the administrator.", "修改密码可能导致管理员无法登录。");
     }
   }
   return findings;

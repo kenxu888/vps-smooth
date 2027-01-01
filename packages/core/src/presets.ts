@@ -1,5 +1,6 @@
 import type {
-  AnalyzePlanOptions, HostProbeReport, PmtuProbe, RemoteSystemSnapshot, StackStats, TcpProbeSample
+  AnalyzePlanOptions, HostProbeReport, PmtuProbe, RemoteSystemSnapshot, RouterProfileId, RouterSystemSnapshot,
+  StackStats, TcpProbeSample
 } from "./types.js";
 import { choosePreferredFamily, computeStackStats } from "./scoring.js";
 import { CORE_VERSION } from "./version.js";
@@ -130,5 +131,37 @@ export const PRESET_SCENARIOS: readonly PresetScenario[] = [
       })
     ],
     options: { profileId: "oci-amd-micro" }
+  }
+];
+
+export interface RouterPreset {
+  id: string;
+  label: string;
+  labelZh: string;
+  profileId: RouterProfileId;
+  snapshot: RouterSystemSnapshot;
+}
+
+// Pair these measurements with the corresponding reports in oci-before-after (Seoul AMD Micro).
+function n1(tuned: boolean): RouterSystemSnapshot {
+  return {
+    osFamily: "openwrt", distro: "OpenWrt 23.05", arch: "aarch64", kernel: "6.1",
+    ramMb: 2048, cpuCores: 4, sshDaemon: "dropbear", isSideRouter: true, lanIface: "br-lan", wanMtu: 1492,
+    availableCongestion: ["reno", "cubic", "bbr"], congestionControl: tuned ? "bbr" : "cubic",
+    availableQdiscs: ["pfifo_fast", "fq_codel", "fq"], defaultQdisc: tuned ? "fq_codel" : "pfifo_fast",
+    rpFilter: tuned ? 0 : 1, acceptRedirects: tuned ? 0 : 1, mtuFixEnabled: tuned,
+    conntrackMax: tuned ? 65536 : 16384, conntrackCount: 13200, conntrackTcpEstablished: tuned ? 7200 : 300,
+    flowOffloading: 0, packetSteering: tuned
+  };
+}
+
+export const ROUTER_PRESETS: readonly RouterPreset[] = [
+  {
+    id: "openwrt-n1-before", label: "Phicomm N1 · Before tuning", labelZh: "斐讯 N1 旁路由 · 优化前",
+    profileId: "openwrt-arm-side", snapshot: n1(false)
+  },
+  {
+    id: "openwrt-n1-after", label: "Phicomm N1 · After tuning", labelZh: "斐讯 N1 旁路由 · 优化后",
+    profileId: "openwrt-arm-side", snapshot: n1(true)
   }
 ];

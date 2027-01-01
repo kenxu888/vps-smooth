@@ -31,8 +31,9 @@ describe("bilingual audit catalog", () => {
       "VS-OCI-004": "warning/oci", "VS-OCI-005": "warning/oci", "VS-SEC-001": "error/security",
       "VS-SEC-002": "warning/security", "VS-SEC-003": "warning/security"
     };
-    expect(RULE_CATALOG).toHaveLength(18);
-    expect(RULE_CATALOG.map(f => f.ruleId).sort()).toEqual(Object.keys(expected).sort());
+    const vpsRules = RULE_CATALOG.filter(rule => rule.category !== "router");
+    expect(vpsRules).toHaveLength(18);
+    expect(vpsRules.map(f => f.ruleId).sort()).toEqual(Object.keys(expected).sort());
     expect(Object.fromEntries(findings.map(f => [f.ruleId, f.severity + "/" + f.category]))).toEqual(expected);
     for (const rule of [...RULE_CATALOG, ...findings]) {
       for (const key of ["title", "message", "recommendation"] as const) {

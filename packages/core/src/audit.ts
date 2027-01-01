@@ -1,5 +1,5 @@
 import type {
-  AnalyzePlanOptions, AuditCategory, AuditFinding, FirewallPlan, Grade, HostProbeReport,
+  AnalyzePlanOptions, AuditCategory, AuditFinding, AuditSummary, FirewallPlan, Grade, HostProbeReport,
   LinkSummary, OptimizationPlan, VpsProfile
 } from "./types.js";
 import { CORE_VERSION } from "./version.js";
@@ -9,7 +9,7 @@ import { evaluateRules, hasFirewallQuirk } from "./rules.js";
 
 const categories: AuditCategory[] = ["latency", "stability", "mtu", "oci", "ssh", "security"];
 
-function grade(score: number): Grade {
+export function grade(score: number): Grade {
   if (score >= 90) return "A";
   if (score >= 80) return "B";
   if (score >= 70) return "C";
@@ -23,16 +23,22 @@ function scoreFindings(findings: AuditFinding[]): number {
   return Math.max(0, 100 - findings.reduce((sum, item) => sum + penalty[item.severity], 0));
 }
 
+export function summarizeFindings(findings: AuditFinding[], reachable = true): AuditSummary {
+  const score = reachable ? scoreFindings(findings) : 0;
+  return {
+    score, grade: grade(score),
+    errorCount: findings.filter(item => item.severity === "error").length,
+    warningCount: findings.filter(item => item.severity === "warning").length,
+    infoCount: findings.filter(item => item.severity === "info").length
+  };
+}
+
 function summarize(probe: HostProbeReport, bandwidth: number, findings: AuditFinding[]): LinkSummary {
   const { reachable, preferredFamily, effectiveRttMs, p95RttMs, jitterMs, lossRate, effectiveMtu } = linkMetrics(probe);
   const bdpBytes = computeBdpBytes(bandwidth, effectiveRttMs ?? 0);
-  const score = reachable ? scoreFindings(findings) : 0;
   return {
-    score, grade: grade(score), preferredFamily, effectiveRttMs, p95RttMs, jitterMs, lossRate, effectiveMtu,
+    ...summarizeFindings(findings, reachable), preferredFamily, effectiveRttMs, p95RttMs, jitterMs, lossRate, effectiveMtu,
     bdpBytes, bdpMb: bdpBytes / (1024 * 1024),
-    errorCount: findings.filter(item => item.severity === "error").length,
-    warningCount: findings.filter(item => item.severity === "warning").length,
-    infoCount: findings.filter(item => item.severity === "info").length,
     dimensionScores: categories.map(category => {
       const matching = findings.filter(item => item.category === category);
       return { category, score: scoreFindings(matching), findingCount: matching.length };

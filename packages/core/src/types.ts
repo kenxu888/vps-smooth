@@ -1,8 +1,10 @@
 export type Locale = "zh" | "en";
 export type Severity = "error" | "warning" | "info";
-export type AuditCategory = "latency" | "stability" | "mtu" | "oci" | "ssh" | "security";
+export type AuditCategory = "latency" | "stability" | "mtu" | "oci" | "ssh" | "security" | "router";
 export type Grade = "A" | "B" | "C" | "D" | "F";
 export type ClientOs = "windows" | "macos" | "linux";
+export type TuningMode = "vps-only" | "router-only" | "dual-sync";
+export type RouterProfileId = "openwrt-arm-side" | "openwrt-x86-main" | "linux-gateway";
 export type VpsProfileId =
   | "oci-amd-micro" | "oci-arm-a1-small" | "oci-arm-a1-max"
   | "generic-1g" | "generic-4g" | "generic-8g-plus";
@@ -18,6 +20,19 @@ export interface VpsProfile {
   diskGb: number;
   defaultBandwidthMbps: number;
   hasOciIptablesQuirk: boolean;
+  description: string;
+  descriptionZh: string;
+}
+
+export interface RouterProfile {
+  id: RouterProfileId;
+  osFamily: "openwrt" | "linux";
+  role: "side-router" | "main-router" | "gateway";
+  label: string;
+  labelZh: string;
+  arch: "arm64" | "amd64" | "auto";
+  defaultRamMb: number;
+  defaultConntrackMax: number;
   description: string;
   descriptionZh: string;
 }
@@ -94,6 +109,31 @@ export interface RemoteSystemSnapshot {
   isOci?: boolean;
 }
 
+export interface RouterSystemSnapshot {
+  osFamily?: "openwrt" | "linux";
+  distro?: string;
+  arch?: string;
+  kernel?: string;
+  ramMb?: number;
+  cpuCores?: number;
+  sshDaemon?: "dropbear" | "openssh" | "unknown";
+  isSideRouter?: boolean;
+  congestionControl?: string;
+  availableCongestion?: string[];
+  defaultQdisc?: string;
+  availableQdiscs?: string[];
+  rpFilter?: number;
+  acceptRedirects?: number;
+  conntrackMax?: number;
+  conntrackCount?: number;
+  conntrackTcpEstablished?: number;
+  mtuFixEnabled?: boolean;
+  flowOffloading?: number;
+  packetSteering?: boolean;
+  lanIface?: string;
+  wanMtu?: number;
+}
+
 export interface HostProbeReport {
   version: string;
   timestamp: string;
@@ -114,9 +154,15 @@ export interface DimensionScore {
   findingCount: number;
 }
 
-export interface LinkSummary {
+export interface AuditSummary {
   score: number;
   grade: Grade;
+  errorCount: number;
+  warningCount: number;
+  infoCount: number;
+}
+
+export interface LinkSummary extends AuditSummary {
   preferredFamily: HostProbeReport["preferredFamily"];
   effectiveRttMs?: number;
   p95RttMs?: number;
@@ -126,9 +172,6 @@ export interface LinkSummary {
   bdpBytes: number;
   /** Binary megabytes (MiB). */
   bdpMb: number;
-  errorCount: number;
-  warningCount: number;
-  infoCount: number;
   dimensionScores: DimensionScore[];
 }
 
@@ -210,6 +253,50 @@ export interface OptimizationPlan {
   sshClient: SshClientPlan;
 }
 
+export interface RouterUciChange {
+  section: string;
+  option: string;
+  value: string;
+  reason: string;
+  reasonZh: string;
+}
+
+export interface RouterPlan {
+  version: string;
+  profile: RouterProfile;
+  snapshot: RouterSystemSnapshot;
+  summary: AuditSummary;
+  findings: AuditFinding[];
+  sysctl: SysctlParam[];
+  uciChanges: RouterUciChange[];
+  conntrackTimeoutSec: number;
+  safeBoundaries: string[];
+  safeBoundariesZh: string[];
+}
+
+export interface DualSyncAlignment {
+  effectiveMtu: number;
+  routerMtuFix: boolean;
+  vpsMtuProbing: 1 | 2;
+  congestionPair: string;
+  qdiscPair: string;
+  sshServerAliveSec: number;
+  routerConntrackTimeoutSec: number;
+  vpsKeepaliveSec: number;
+  rationale: string;
+  rationaleZh: string;
+}
+
+export interface DualSyncPlan {
+  version: string;
+  mode: TuningMode;
+  vps?: OptimizationPlan;
+  router?: RouterPlan;
+  alignment?: DualSyncAlignment;
+  combinedScore: number;
+  combinedGrade: Grade;
+}
+
 export interface AnalyzePlanOptions {
   profileId?: VpsProfileId;
   bandwidthMbps?: number;
@@ -247,4 +334,37 @@ export interface PlanDiffReport {
   lossDelta: number;
   resolvedFindings: AuditFinding[];
   newFindings: AuditFinding[];
+}
+
+export interface ComparisonMetricDelta {
+  key: string;
+  label: string;
+  labelZh: string;
+  before: string;
+  after: string;
+  deltaText: string;
+  improved: "better" | "worse" | "unchanged";
+}
+
+export interface TuningComparisonReport {
+  mode: TuningMode;
+  timestamp: string;
+  beforeScore: number;
+  afterScore: number;
+  scoreDelta: number;
+  beforeGrade: Grade;
+  afterGrade: Grade;
+  metrics: ComparisonMetricDelta[];
+  vpsDiff?: PlanDiffReport;
+  routerResolvedCount: number;
+  vpsResolvedCount: number;
+  resolvedFindings: AuditFinding[];
+  remainingFindings: AuditFinding[];
+  backups: {
+    sshConfigBackup?: string;
+    vpsBackupDir?: string;
+    routerBackupDir?: string;
+  };
+  summaryText: string;
+  summaryTextZh: string;
 }

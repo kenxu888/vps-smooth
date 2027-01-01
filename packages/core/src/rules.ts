@@ -1,5 +1,5 @@
 import type {
-  AuditCategory, AuditFinding, ClientOs, HostProbeReport, RuleDefinition, Severity, VpsProfile
+  AuditCategory, AuditFinding, ClientOs, HostProbeReport, RouterSystemSnapshot, RuleDefinition, Severity, VpsProfile
 } from "./types.js";
 import { ramCapacityMb, windowsNote } from "./bdp.js";
 import { linkMetrics } from "./scoring.js";
@@ -72,13 +72,72 @@ export const RULE_CATALOG: readonly RuleDefinition[] = [
     "限制 PermitRootLogin 之前先验证其他管理员账号可用。"),
   rule("VS-SEC-003", "warning", "security", "TCP MTU probing disabled", "TCP MTU 探测已禁用",
     "TCP cannot use MTU probing to recover from black holes.", "TCP 无法借助 MTU 探测从黑洞中恢复。",
-    "Enable net.ipv4.tcp_mtu_probing on constrained routes.", "在受限路由上启用 net.ipv4.tcp_mtu_probing。")
+    "Enable net.ipv4.tcp_mtu_probing on constrained routes.", "在受限路由上启用 net.ipv4.tcp_mtu_probing。"),
+  rule("VS-RTR-001", "warning", "router", "Strict reverse path filtering", "旁路由反向路径检查过严",
+    "Strict rp_filter can drop asymmetric return traffic and stall SSH.", "严格的 rp_filter 可能丢弃非对称回程流量，导致 SSH 卡顿。",
+    "Set rp_filter to 0 on the side router and verify the forwarding interfaces.",
+    "将旁路由的 rp_filter 设为 0 并检查转发接口。"),
+  rule("VS-RTR-002", "warning", "router", "TCP MSS clamping disabled", "未启用 TCP MSS 钳制",
+    "Large TCP segments may stall on PPPoE or tunnel paths.", "PPPoE 或隧道路径上的 TCP 大包可能因 MTU 黑洞而停滞。",
+    "Enable mtu_fix on OpenWrt or verify MSS clamping on the Linux forwarding path.",
+    "在 OpenWrt 上启用 mtu_fix，或检查 Linux 转发路径的 MSS 钳制。"),
+  rule("VS-RTR-003", "warning", "router", "Limited conntrack capacity", "连接跟踪容量不足",
+    "The connection table is small or over 75% full. New sessions may fail.", "连接跟踪表过小或使用率超过 75%，新连接可能失败。",
+    "Size nf_conntrack_max for RAM and check peak usage.", "按内存配置 nf_conntrack_max 并检查峰值使用率。"),
+  rule("VS-RTR-004", "warning", "router", "Short TCP conntrack timeout", "TCP 连接跟踪超时过短",
+    "An idle SSH session may lose its NAT mapping.", "空闲 SSH 会话的 NAT 映射可能提前失效。",
+    "Allow 7200 seconds for established connections and send SSH keepalives more often.",
+    "将已建立连接的超时设为 7200 秒，并在超时前定期发送 SSH 保活消息。"),
+  rule("VS-RTR-005", "warning", "router", "Router BBR inactive", "路由器未启用 BBR",
+    "The kernel offers BBR but another controller is selected.", "内核支持 BBR，但当前未选用。",
+    "Use BBR for TCP connections originating on the router.", "为路由器本机发起的 TCP 连接启用 BBR。"),
+  rule("VS-RTR-006", "info", "router", "Queueing delay under load", "高负载下可能出现排队延迟",
+    "The default queue may allow bufferbloat on a busy link.", "链路繁忙时默认队列可能造成缓冲膨胀。",
+    "Check support for fq_codel, CAKE or fq and test latency under load.",
+    "检查内核对 fq_codel、CAKE 或 fq 的支持，并测试负载下的时延。"),
+  rule("VS-RTR-007", "info", "router", "Packet steering disabled", "未启用多核数据包调度",
+    "Packet processing can concentrate on one CPU core.", "数据包处理可能集中在单个 CPU 核心上。",
+    "Enable packet steering on multi-core OpenWrt routers.", "在多核 OpenWrt 路由器上启用数据包调度。"),
+  rule("VS-RTR-008", "warning", "router", "Side router accepts ICMP redirects", "旁路由接受 ICMP 重定向",
+    "Redirects can change the return path of an active session.", "重定向可能改变现有会话的回程路径。",
+    "Set accept_redirects to 0 on the side router.", "将旁路由的 accept_redirects 设为 0。")
 ];
 
 export function finding(ruleId: string, evidence?: string, severity?: Severity): AuditFinding {
   const definition = RULE_CATALOG.find(item => item.ruleId === ruleId);
   if (!definition) throw new RangeError("Unknown audit rule");
   return { ...definition, severity: severity ?? definition.severity, evidence };
+}
+
+export function isFairQueue(qdisc: string): boolean {
+  return ["fq_codel", "cake", "fq"].includes(qdisc);
+}
+
+export function hasConntrackPressure({ conntrackMax: max, conntrackCount: count }: RouterSystemSnapshot): boolean {
+  return max !== undefined && (max < 32768 || (count !== undefined && count / max > 0.75));
+}
+
+export function evaluateRouterRules(snapshot: RouterSystemSnapshot, side: boolean): AuditFinding[] {
+  const results: AuditFinding[] = [];
+  const { rpFilter, mtuFixEnabled, conntrackMax, conntrackCount, conntrackTcpEstablished,
+    availableCongestion, congestionControl, defaultQdisc, cpuCores, packetSteering, acceptRedirects } = snapshot;
+  if (side && rpFilter === 1) results.push(finding("VS-RTR-001", "rp_filter = 1"));
+  if (mtuFixEnabled === false) results.push(finding("VS-RTR-002", "mtu_fix = 0"));
+  if (hasConntrackPressure(snapshot)) {
+    results.push(finding("VS-RTR-003", `nf_conntrack_count/max = ${conntrackCount ?? "?"}/${conntrackMax}`));
+  }
+  if (conntrackTcpEstablished !== undefined && conntrackTcpEstablished < 600) {
+    results.push(finding("VS-RTR-004", `nf_conntrack_tcp_timeout_established = ${conntrackTcpEstablished} s`));
+  }
+  if (availableCongestion?.includes("bbr") && congestionControl !== "bbr") {
+    results.push(finding("VS-RTR-005", `tcp_congestion_control = ${congestionControl ?? "?"}`));
+  }
+  if (defaultQdisc && !isFairQueue(defaultQdisc)) results.push(finding("VS-RTR-006", defaultQdisc));
+  if ((cpuCores ?? 0) >= 2 && packetSteering === false) results.push(finding("VS-RTR-007", "packet_steering = 0"));
+  if (side && acceptRedirects !== undefined && acceptRedirects !== 0) {
+    results.push(finding("VS-RTR-008", `accept_redirects = ${acceptRedirects}`));
+  }
+  return results;
 }
 
 export function hasFirewallQuirk(probe: HostProbeReport, profile: VpsProfile): boolean {

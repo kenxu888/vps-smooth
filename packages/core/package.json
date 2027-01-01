@@ -1,7 +1,7 @@
 {
   "name": "@vps-smooth/core",
   "version": "1.0.0",
-  "description": "Zero-dependency pre-SSH link quality scoring, BDP/BBR/MTU/memory kernel tuning engine, OCI profiles, 18 audit rules, and formatters",
+  "description": "Zero-dependency VPS and router tuning, SSH link scoring, dual-sync planning, 26 audit rules and before/after reports",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

@@ -2,7 +2,7 @@ import type {
   AuditFinding, LinkSummary, Locale, MultiNodeComparison, OptimizationPlan, PlanDiffReport
 } from "./types.js";
 
-function number(value: number | undefined, unit = "", signed = false): string {
+export function formatNumber(value: number | undefined, unit = "", signed = false): string {
   if (value === undefined) return "—";
   const rounded = Number(value.toFixed(2));
   return (signed && rounded > 0 ? "+" : "") + rounded + unit;
@@ -46,8 +46,8 @@ function report(locale: Locale, markdown: boolean) {
 
 function metrics(s: LinkSummary): string[] {
   return [
-    s.score + "/100 (" + s.grade + ")", number(s.effectiveRttMs, " ms"),
-    number(s.p95RttMs, " ms"), number(s.jitterMs, " ms"), number(s.lossRate * 100, "%")
+    s.score + "/100 (" + s.grade + ")", formatNumber(s.effectiveRttMs, " ms"),
+    formatNumber(s.p95RttMs, " ms"), formatNumber(s.jitterMs, " ms"), formatNumber(s.lossRate * 100, "%")
   ];
 }
 
@@ -62,7 +62,7 @@ function planReport(plan: OptimizationPlan, locale: Locale, markdown: boolean): 
   item(`${probe.host} · TCP ${probe.port} · ${t(profile.label, profile.labelZh)} · ${plan.bandwidthMbps} Mbps`);
   const family = s.preferredFamily === "none" ? t("undetermined", "未确定") : "IPv" + s.preferredFamily;
   const mtu = probe.pmtu?.status === "measured" && probe.pmtu.mtu ? "" : t(" (assumed)", "（估计值）");
-  item(t("Preferred stack", "首选地址族") + ` ${family} · MTU ${s.effectiveMtu}${mtu} · BDP ${number(s.bdpMb, " MiB")}`);
+  item(t("Preferred stack", "首选地址族") + ` ${family} · MTU ${s.effectiveMtu}${mtu} · BDP ${formatNumber(s.bdpMb, " MiB")}`);
   if (markdown) {
     const target = profile.vendor === "oci" ? "OCI VPS" : "Linux VPS";
     lines.push("", "```mermaid", "flowchart LR",
@@ -132,8 +132,8 @@ function diffReport(diff: PlanDiffReport, locale: Locale, markdown: boolean): st
   const p95a = diff.before.summary.p95RttMs, p95b = diff.after.summary.p95RttMs;
   const p95Delta = p95a !== undefined && p95b !== undefined ? p95b - p95a : undefined;
   const changes = [
-    number(diff.scoreDelta, "", true), number(diff.rttDeltaMs, " ms", true), number(p95Delta, " ms", true),
-    number(diff.jitterDeltaMs, " ms", true), number(diff.lossDelta * 100, t(" pp", " 个百分点"), true)
+    formatNumber(diff.scoreDelta, "", true), formatNumber(diff.rttDeltaMs, " ms", true), formatNumber(p95Delta, " ms", true),
+    formatNumber(diff.jitterDeltaMs, " ms", true), formatNumber(diff.lossDelta * 100, t(" pp", " 个百分点"), true)
   ];
   table([t("Metric", "指标"), t("Before", "优化前"), t("After", "优化后"), t("Change", "变化")],
     metricLabels(locale).map((label, i) => [label, a[i]!, b[i]!, changes[i]!]));
