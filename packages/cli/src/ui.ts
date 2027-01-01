@@ -1,18 +1,21 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { HostProbeReport, Locale } from "@vps-smooth/core";
+import { ROUTER_PROFILES, VPS_PROFILES, type HostProbeReport, type Locale } from "@vps-smooth/core";
+import { sanitizeAlias } from "@vps-smooth/generator";
 import {
-  inspectRemoteViaSsh, parseTargetSpec, probeHost, probeMany, validateCount, validateHost, validatePort,
-  type ProbeHostOptions
+  applyLocalSshConfig, executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, parseTargetSpec, probeHost, probeMany,
+  removeLocalSshConfig, validateCount, validateHost, validatePort, validateSshConnection,
+  type ProbeHostOptions, type SshConnectionInput
 } from "@vps-smooth/probe";
-import { CLI_VERSION, defaultOs, inspectUser, loopbackHost } from "./args.js";
+import { choice, CLI_VERSION, defaultOs, detectOsLocale, loopbackHost } from "./args.js";
 import { localPage, resolveWebAssets } from "./assets.js";
-import { isRecord } from "./io.js";
+import { isRecord, publicJson } from "./io.js";
+import { runTuning, type TuningDependencies, type TuningRequest } from "./tuning.js";
 
-export interface UiDependencies {
-  probeHost?: typeof probeHost;
+export interface UiDependencies extends TuningDependencies {
   probeMany?: typeof probeMany;
-  inspectRemoteViaSsh?: typeof inspectRemoteViaSsh;
+  applyLocalSshConfig?: typeof applyLocalSshConfig;
+  removeLocalSshConfig?: typeof removeLocalSshConfig;
   openBrowser?: (url: string) => Promise<void> | void;
 }
 
@@ -39,8 +42,9 @@ const securityHeaders = {
 };
 
 function json(res: ServerResponse, status: number, value: unknown) {
+  const body = publicJson(value);
   res.writeHead(status, { ...securityHeaders, "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(value));
+  res.end(body);
 }
 
 class BodyTooLarge extends Error {}
@@ -82,7 +86,86 @@ function probeTarget(item: Record<string, unknown>, count: number): ProbeHostOpt
   return { ...endpoint(item), count, family: family === "4" ? 4 : family === "6" ? 6 : family, includePmtu, label };
 }
 
-async function liveApi(path: string, item: Record<string, unknown>, deps: UiDependencies) {
+function connection(value: unknown): SshConnectionInput {
+  if (!isRecord(value)) throw new Error("Missing SSH connection");
+  const { user, keyPath, password, timeoutMs, strictHostKeyChecking } = value;
+  const authMode = value.authMode === undefined ? undefined : choice(value.authMode, ["agent", "key", "password"]);
+  if (user !== undefined && typeof user !== "string") throw new Error("Invalid SSH user");
+  if (keyPath !== undefined && (typeof keyPath !== "string" || !keyPath.trim() || /[\0\r\n]/.test(keyPath))) {
+    throw new Error("Invalid SSH key path");
+  }
+  if (password !== undefined && typeof password !== "string") throw new Error("Invalid SSH credentials");
+  // Only forward the connection fields, never request-controlled runner or script options.
+  const conn: SshConnectionInput = { ...endpoint(value), user };
+  if (authMode !== undefined) conn.authMode = authMode;
+  if (keyPath !== undefined) conn.keyPath = keyPath;
+  if (password !== undefined) conn.password = password;
+  if (timeoutMs !== undefined) conn.timeoutMs = fieldNumber(timeoutMs, 10000);
+  if (strictHostKeyChecking !== undefined) {
+    conn.strictHostKeyChecking = choice(strictHostKeyChecking, ["accept-new", "yes", "no"]);
+  }
+  validateSshConnection(conn);
+  return conn;
+}
+
+// Scrub both targets' credentials from untrusted SSH output before it can reach
+// a plan or comparison. Never run string replacements over generated scripts.
+function protectSsh(deps: UiDependencies, data: Record<string, unknown>): UiDependencies {
+  const secrets = [data, data.conn, data.vpsConn, data.routerConn].filter(isRecord)
+    .map(conn => conn.password).filter((s): s is string => typeof s === "string" && s.length > 0)
+    .sort((a, b) => b.length - a.length);
+  if (!secrets.length) return deps;
+  function scrub<T>(value: T): T {
+    return JSON.parse(publicJson(value, undefined, secrets));
+  }
+  return {
+    ...deps,
+    inspectRemoteViaSsh: async conn => scrub(await (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)(conn)),
+    inspectRouterViaSsh: async conn => scrub(await (deps.inspectRouterViaSsh ?? inspectRouterViaSsh)(conn)),
+    executeRemoteScript: async (conn, script, options) =>
+      scrub(await (deps.executeRemoteScript ?? executeRemoteScript)(conn, script, options))
+  };
+}
+
+function optionalFlag(value: unknown) {
+  if (value !== undefined && typeof value !== "boolean") throw new Error("Invalid flag");
+  return value;
+}
+
+function tuningRequest(path: string, item: Record<string, unknown>, defaultLocale: Locale): TuningRequest {
+  const mode = path.endsWith("-dual") ? "dual-sync" : path.endsWith("-vps") ? "vps-only" : "router-only";
+  const rollback = path.startsWith("/api/rollback-");
+  const { locale = defaultLocale, clientOs = defaultOs(), profileId, routerProfileId, bandwidthMbps, openPorts } = item;
+  if (bandwidthMbps !== undefined && (typeof bandwidthMbps !== "number" || !Number.isFinite(bandwidthMbps) || bandwidthMbps <= 0)) {
+    throw new Error("Invalid bandwidth");
+  }
+  if (openPorts !== undefined && !Array.isArray(openPorts)) throw new Error("Invalid open ports");
+  const vps = mode === "dual-sync" ? item.vpsConn : mode === "vps-only" ? item.conn : undefined;
+  const router = mode === "dual-sync" ? item.routerConn : mode === "router-only" ? item.conn : undefined;
+  if (vps === undefined && router === undefined) throw new Error("Missing target");
+  return {
+    mode, rollback, dryRun: optionalFlag(item.dryRun) ?? false,
+    vpsConn: vps === undefined ? undefined : connection(vps),
+    routerConn: router === undefined ? undefined : connection(router),
+    locale: choice(locale, ["zh", "en"]),
+    analysis: {
+      profileId: profileId === undefined ? undefined : choice(profileId, VPS_PROFILES.map(p => p.id)),
+      clientOs: choice(clientOs, ["windows", "macos", "linux"]), bandwidthMbps,
+      openPorts: openPorts?.map(port => validatePort(port))
+    },
+    routerProfileId: routerProfileId === undefined ? undefined : choice(routerProfileId, ROUTER_PROFILES.map(p => p.id)),
+    includePmtu: optionalFlag(item.includePmtu), hardenSsh: optionalFlag(item.hardenSsh),
+    applyFirewall: optionalFlag(item.applyFirewall)
+  };
+}
+
+const postRoutes = new Set([
+  "/api/probe", "/api/probe-many", "/api/inspect", "/api/inspect-router",
+  "/api/apply-ssh-config", "/api/remove-ssh-config", "/api/tune-vps", "/api/rollback-vps",
+  "/api/tune-router", "/api/rollback-router", "/api/tune-dual", "/api/rollback-dual"
+]);
+
+async function liveApi(path: string, item: Record<string, unknown>, deps: UiDependencies, defaultLocale: Locale) {
   if (path === "/api/probe") {
     const options = probeTarget(item, validateCount(fieldNumber(item.count, 8)));
     return { ok: true, report: await (deps.probeHost ?? probeHost)(options) };
@@ -99,10 +182,26 @@ async function liveApi(path: string, item: Record<string, unknown>, deps: UiDepe
     });
     return { ok: true, reports: await (deps.probeMany ?? probeMany)(targets) };
   }
-  if (item.user !== undefined && typeof item.user !== "string") throw new Error("Invalid user");
-  const user = item.user === undefined ? undefined : inspectUser(item.user);
-  const snapshot = await (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)({ ...endpoint(item), user });
-  return { ok: true, snapshot };
+  if (path === "/api/inspect" || path === "/api/inspect-router") {
+    const conn = connection(item);
+    const snapshot = path === "/api/inspect" ? await (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)(conn) :
+      await (deps.inspectRouterViaSsh ?? inspectRouterViaSsh)(conn);
+    return { ok: true, snapshot };
+  }
+  if (path === "/api/apply-ssh-config" || path === "/api/remove-ssh-config") {
+    const { alias, blockContent } = item;
+    if (typeof alias !== "string" || alias.length > 253 || sanitizeAlias(alias) !== alias || item.password !== undefined) {
+      throw new Error("Invalid SSH entry");
+    }
+    if (path === "/api/remove-ssh-config") {
+      return { ok: true, result: await (deps.removeLocalSshConfig ?? removeLocalSshConfig)({ alias }) };
+    }
+    if (typeof blockContent !== "string" || !blockContent.trim() || /^\s*#?\s*password[\s=:]/im.test(blockContent)) {
+      throw new Error("Invalid SSH config");
+    }
+    return { ok: true, result: await (deps.applyLocalSshConfig ?? applyLocalSshConfig)({ alias, blockContent }) };
+  }
+  return runTuning(tuningRequest(path, item, defaultLocale), deps);
 }
 
 function launchBrowser(url: string) {
@@ -121,7 +220,8 @@ export async function startUiServer(options: UiOptions = {}): Promise<UiServer> 
   if (port !== 0) validatePort(port);
   const assets = resolveWebAssets();
   const os = defaultOs();
-  const page = localPage(assets["index.html"], os, options.preloadedReports ?? [], options.lang ?? "en");
+  const defaultLocale = options.lang ?? detectOsLocale();
+  const page = localPage(assets["index.html"], os, options.preloadedReports ?? [], defaultLocale);
   const files = new Map<string, [string, string]>([
     ["/", ["text/html", page]], ["/index.html", ["text/html", page]],
     ["/app.js", ["text/javascript", assets["app.js"]]], ["/styles.css", ["text/css", assets["styles.css"]]]
@@ -131,13 +231,16 @@ export async function startUiServer(options: UiOptions = {}): Promise<UiServer> 
     const path = req.url?.split("?", 1)[0] ?? "";
     const authorities = names.map(name => name + (req.socket.localPort === 80 ? "" : ":" + req.socket.localPort));
     // Check Host even on GET, since the page can contain private imported reports.
-    if (!authorities.includes(req.headers.host ?? "") ||
-        (req.method === "POST" && !authorities.some(a => req.headers.origin === "http://" + a))) {
+    const { host: authority, origin } = req.headers;
+    if (!authority || req.headersDistinct.host?.length !== 1 || !authorities.includes(authority) ||
+        ((req.method === "POST" || origin !== undefined) && origin !== "http://" + authority)) {
       req.resume();
       return json(res, 403, { ok: false, error: "Forbidden host or origin" });
     }
     if (req.method === "GET") {
-      if (path === "/api/health") return json(res, 200, { ok: true, mode: "local", version: CLI_VERSION, os });
+      if (path === "/api/health") {
+        return json(res, 200, { ok: true, mode: "local", version: CLI_VERSION, os, defaultOs: os, defaultLocale });
+      }
       const file = files.get(path);
       if (file) {
         res.writeHead(200, { ...securityHeaders, "Content-Type": file[0] + "; charset=utf-8" });
@@ -145,13 +248,14 @@ export async function startUiServer(options: UiOptions = {}): Promise<UiServer> 
         return;
       }
     }
-    if (req.method !== "POST" || !["/api/probe", "/api/probe-many", "/api/inspect"].includes(path)) {
+    if (req.method !== "POST" || !path.startsWith("/api/")) {
       req.resume();
       return json(res, 404, { ok: false, error: "Not found" });
     }
     try {
       const data = await readBody(req);
-      json(res, 200, await liveApi(path, data, options));
+      if (!postRoutes.has(path)) return json(res, 404, { ok: false, error: "Not found" });
+      json(res, 200, await liveApi(path, data, protectSsh(options, data), defaultLocale));
     } catch (error) {
       req.resume();
       if (error instanceof BodyTooLarge) return json(res, 413, { ok: false, error: "Body exceeds 64 KiB" });

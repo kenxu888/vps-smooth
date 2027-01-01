@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ClientOs, HostProbeReport, Locale } from "@vps-smooth/core";
+import { CLI_VERSION } from "./args.js";
+import { publicJson } from "./io.js";
 
 const names = ["index.html", "app.js", "styles.css"] as const;
 export type WebAssets = Record<typeof names[number], string>;
@@ -42,7 +44,9 @@ export function resolveWebAssets(): WebAssets {
 }
 
 export function localPage(html: string, defaultOs: ClientOs, preloadedReports: readonly HostProbeReport[], lang: Locale) {
-  const data = JSON.stringify({ mode: "local", apiBase: "", defaultOs, preloadedReports }).replaceAll("<", "\\u003c");
+  const data = publicJson({
+    mode: "local", apiBase: "", version: CLI_VERSION, defaultLocale: lang, defaultOs, preloadedReports
+  }).replaceAll("<", "\\u003c");
   const bootstrap = `<script id="vps-smooth-bootstrap" type="application/json">${data}</script>`;
   const page = html.replace(/connect-src\s+'none'/gi, "connect-src 'self'")
     .replace(/(<html\b[^>]*\slang=)["'][^"']*["']/i, '$1"' + lang + '"');

@@ -1,4 +1,4 @@
-export { CLI_VERSION, CLI_VERSION as PACKAGE_VERSION, defaultOs, helpText, parseArgs } from "./args.js";
+export { CLI_VERSION, CLI_VERSION as PACKAGE_VERSION, defaultOs, detectOsLocale, helpText, parseArgs } from "./args.js";
 export type { FailOn, Format, ParsedArgs } from "./args.js";
 export { runCli, type CliOverrides } from "./cli.js";
 export { resolveWebAssets, type WebAssets } from "./assets.js";

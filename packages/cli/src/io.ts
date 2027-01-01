@@ -29,6 +29,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Keep unexpected credential fields out of reports, including nested snapshots.
+export function publicJson(value: unknown, indent?: number, secrets: readonly string[] = []): string {
+  return JSON.stringify(value, (key, item: unknown) => {
+    if (key.toLowerCase() === "password") return undefined;
+    if (typeof item !== "string" || !secrets.length) return item;
+    return secrets.reduce((text, secret) => text.replaceAll(secret, "[REDACTED]"), item);
+  }, indent);
+}
+
 // Never carry unrelated fields from an imported file into the workbench or generated output.
 function fields(value: unknown, strings: string[], numbers: string[], booleans: string[] = []) {
   if (!isRecord(value)) throw new Error("Invalid report section");

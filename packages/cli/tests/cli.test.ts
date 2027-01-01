@@ -29,13 +29,13 @@ afterEach(async () => {
 const report = createSimulatedProbe({ host: "node.invalid", port: 2200, sampleCount: 4 });
 
 describe("runCli", () => {
-  it("reports version, usage errors and 18 bilingual rules", async () => {
-    expect(await run(["--version"])).toEqual({ code: 0, out: "0.1.0\n", err: "" });
+  it("reports version, usage errors and bilingual rules including router audits", async () => {
+    expect(await run(["--version"])).toEqual({ code: 0, out: "1.0.0\n", err: "" });
     expect((await run(["--help", "--lang", "zh"])).out).toContain("用法");
     expect((await run(["compare", "one"])).code).toBe(1);
     expect((await run(["rules", "--lang", "zh"])).out).toContain(RULE_CATALOG[0]!.titleZh);
     const rules = JSON.parse((await run(["rules", "--format", "json"])).out);
-    expect(rules).toHaveLength(18);
+    expect(rules).toContainEqual(expect.objectContaining({ category: "router" }));
     expect(rules).toEqual(RULE_CATALOG);
   });
 
@@ -62,7 +62,7 @@ describe("runCli", () => {
   });
 
   it("includes measured stacks, banner and PMTU in readable reports", async () => {
-    const result = await run(["probe", "node.invalid", "--pmtu", "--format", "markdown"], {
+    const result = await run(["probe", "node.invalid", "--pmtu", "--format", "markdown", "--lang", "en"], {
       probeHost: async () => report
     });
     expect(result.out).toContain("## Probe details");
@@ -139,11 +139,111 @@ describe("runCli", () => {
 
   it("probes live inputs first, including hostnames that end in .json", async () => {
     const probeHost = vi.fn(async () => report);
-    const result = await run(["plan", "node.invalid", "--port", "2200", "--format", "markdown"], { probeHost });
+    const result = await run(["plan", "node.invalid", "--port", "2200", "--format", "markdown", "--lang", "en"], { probeHost });
     expect(probeHost).toHaveBeenCalledWith(expect.objectContaining({ host: "node.invalid", port: 2200 }));
     expect(result.out).toContain("# VPS Smooth · Optimization plan");
     expect((await run(["ssh-config", "absent.json"], { probeHost })).out).toContain("Port 2200");
     expect(probeHost).toHaveBeenLastCalledWith(expect.objectContaining({ host: "absent.json", port: 22 }));
+  });
+
+  it("applies a Windows SSH block and removes it offline without touching unmanaged entries", async () => {
+    const config = join(await workspace(), "ssh_config");
+    const original = "Host *\n  ServerAliveInterval 30\n";
+    await writeFile(config, original);
+    const probeHost = vi.fn(async () => report);
+    const args = ["apply-ssh", report.host, "--user", "dev", "--os", "windows", "--port", "2200", "--config", config];
+    expect((await run(args, { probeHost })).code).toBe(0);
+    const content = await readFile(config, "utf8");
+    expect(content).toContain("Host node.invalid\n    HostName node.invalid\n    User dev\n    Port 2200");
+    expect(content).not.toContain("ControlMaster");
+    expect(await readFile(config + ".vps-smooth.bak", "utf8")).toBe(original);
+    expect((await run([...args, "--remove"], { probeHost })).code).toBe(0);
+    expect(probeHost).toHaveBeenCalledOnce();
+    expect(await readFile(config, "utf8")).toBe(original);
+  });
+
+  it("inspects the router with its own key and renders the plan in three formats", async () => {
+    const inspectRouterViaSsh = vi.fn(async () => ({ isSideRouter: true, rpFilter: 1 }));
+    const args = ["inspect-router", "root@router.invalid", "--port", "222", "--key", "router-file",
+      "--profile", "openwrt-arm-side"];
+    const result = await run([...args, "--format", "json"], { inspectRouterViaSsh });
+    expect(result.code).toBe(0);
+    expect(inspectRouterViaSsh).toHaveBeenCalledWith({
+      user: "root", host: "router.invalid", port: 222, authMode: "key", keyPath: "router-file"
+    });
+    expect(JSON.parse(result.out)).toMatchObject({ snapshot: { rpFilter: 1 }, profile: { id: "openwrt-arm-side" } });
+    expect((await run([...args, "--lang", "en"], { inspectRouterViaSsh })).out).toContain("VS-RTR-001");
+    expect((await run([...args, "--lang", "zh", "--format", "markdown"], { inspectRouterViaSsh })).out)
+      .toContain("# 路由器调优方案");
+  });
+
+  it("previews tune by default and runs only the generated Bash script after --yes", async () => {
+    const executeRemoteScript = vi.fn(async () => ({
+      ok: true, exitCode: 0, durationMs: 3, stdout: "", stderr: "", backupDir: "/backup/vps"
+    }));
+    const deps = {
+      probeHost: vi.fn(async () => report), inspectRemoteViaSsh: vi.fn(async () => ({ ramMb: 4096 })),
+      executeRemoteScript
+    };
+    const args = ["tune", "dev@node.invalid", "--key", "vps-file", "--port", "2200", "--lang", "en"];
+    expect((await run(args, deps)).out).toContain("Dry run");
+    const preview = JSON.parse((await run([...args, "--format=json", "--dry-run"], deps)).out);
+    expect(preview).toMatchObject({ mode: "vps-only", dryRun: true, bundle: { safety: { passed: true } } });
+    expect(executeRemoteScript).not.toHaveBeenCalled();
+    const applied = await run([...args, "--yes", "--format=json"], deps);
+    expect(applied.code).toBe(0);
+    const data = JSON.parse(applied.out);
+    expect(executeRemoteScript).toHaveBeenCalledExactlyOnceWith(
+      { user: "dev", host: "node.invalid", port: 2200, keyPath: "vps-file", authMode: "key" },
+      data.bundle.applyScript, { shell: "bash" });
+    expect(data.comparison).toMatchObject({ mode: "vps-only", backups: { vpsBackupDir: "/backup/vps" } });
+    expect(deps.probeHost).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps thrown SSH diagnostics off the terminal", async () => {
+    const inspectRouterViaSsh = async () => { throw new Error("private process diagnostics"); };
+    for (const args of [["inspect-router", "root@router.invalid"], ["tune", "root@router.invalid", "--mode=router-only"]]) {
+      const result = await run([...args, "--lang=en"], { inspectRouterViaSsh });
+      expect(result.code).toBe(1);
+      expect(result.out).toBe("");
+      expect(result.err).toContain("Remote operation failed");
+      expect(result.err).not.toContain("private process diagnostics");
+    }
+  });
+
+  it("uses the positional router target and exits nonzero on a failed execution", async () => {
+    const exec = { ok: false, exitCode: 1, durationMs: 1, error: "failed", stdout: "", stderr: "" };
+    const deps = {
+      inspectRouterViaSsh: vi.fn(async () => ({ ramMb: 512 })), executeRemoteScript: vi.fn(async () => exec)
+    };
+    const args = ["tune", "root@router.invalid", "--mode", "router-only", "--router-profile", "linux-gateway"];
+    expect((await run([...args, "--lang=zh"], deps)).out).toContain("仅预览");
+    expect(deps.executeRemoteScript).not.toHaveBeenCalled();
+    const applied = await run([...args, "--yes", "--format=json"], deps);
+    expect(applied.code).toBe(1);
+    expect(JSON.parse(applied.out)).toMatchObject({ ok: false, exec });
+    expect(deps.executeRemoteScript).toHaveBeenCalledWith(expect.objectContaining({ host: "router.invalid" }),
+      expect.stringContaining("#!/bin/sh"), { shell: "sh" });
+  });
+
+  it("previews dual rollback without SSH and restores both targets only with --yes", async () => {
+    const executeRemoteScript = vi.fn<NonNullable<CliOverrides["executeRemoteScript"]>>(async () => ({
+      ok: true, exitCode: 0, durationMs: 1, stdout: "", stderr: ""
+    }));
+    const deps = { probeHost: vi.fn(), inspectRouterViaSsh: vi.fn(), inspectRemoteViaSsh: vi.fn(), executeRemoteScript };
+    const args = ["tune", "dev@node.invalid", "--mode=dual-sync", "--router", "root@router.invalid",
+      "--router-key", "router-file", "--rollback", "--format=json"];
+    const preview = JSON.parse((await run(args, deps)).out);
+    expect(preview).toMatchObject({ dryRun: true, rollback: true });
+    expect(executeRemoteScript).not.toHaveBeenCalled();
+    const result = await run([...args, "--yes"], deps);
+    expect(JSON.parse(result.out)).toMatchObject({ ok: true, vpsExec: { ok: true }, routerExec: { ok: true } });
+    expect(executeRemoteScript.mock.calls.map(([conn, script, opts]) => [conn.host, script, opts?.shell])).toEqual([
+      ["node.invalid", preview.rollbackScript, "bash"], ["router.invalid", preview.routerRollbackScript, "sh"]
+    ]);
+    expect(deps.probeHost).not.toHaveBeenCalled();
+    expect(deps.inspectRouterViaSsh).not.toHaveBeenCalled();
+    expect(deps.inspectRemoteViaSsh).not.toHaveBeenCalled();
   });
 
   it("runs the pre-SSH probe first and uses the read-only snapshot for analysis", async () => {
