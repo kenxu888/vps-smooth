@@ -1,0 +1,214 @@
+import {
+  analyzeLinkAndPlan, analyzeRouterAndPlan, buildTuningComparison, type DualSyncPlan, type OptimizationPlan,
+  type RouterPlan, type TuningComparisonReport
+} from "@vps-smooth/core";
+import {
+  generateSshConfig, sanitizeAlias, sanitizeHost, sanitizePort, sanitizeUser,
+  type GeneratedBundle, type GeneratedDualBundle, type GeneratedRouterBundle
+} from "@vps-smooth/generator";
+import { devices } from "./plans.js";
+import { readReports, routerSnapshot } from "./reports.js";
+import {
+  active, extraPorts, loadReports, post, request, type Device, type Preview, type State, type TuningAction
+} from "./state.js";
+
+export type Passwords = Partial<Record<Device, string>>;
+
+function target(s: State, device: Device) {
+  const { host, user, port } = device === "vps" ? s : s.router;
+  return { host: sanitizeHost(host.trim()), port: sanitizePort(port), user: sanitizeUser(user.trim()) };
+}
+
+function connection(s: State, device: Device, passwords: Passwords) {
+  const { authMode, keyPath } = device === "vps" ? s : s.router;
+  const conn = { ...target(s, device), authMode };
+  if (authMode === "key") {
+    if (!keyPath.trim()) throw Error("Missing key path");
+    return { ...conn, keyPath: keyPath.trim() };
+  }
+  if (authMode === "password") {
+    if (!passwords[device]) throw Error("Missing password");
+    return { ...conn, password: passwords[device] };
+  }
+  return conn;
+}
+
+function sshBlock(s: State, device: Device) {
+  const { host, port, user } = target(s, device);
+  const vps = device === "vps";
+  const alias = sanitizeAlias(vps && s.alias ? s.alias : (vps ? "" : "router-") + host.replaceAll(":", "-"));
+  // Never pin a new target to an address family selected for another machine.
+  const probe = active(s);
+  const observed = vps && probe.host === host && probe.port === port;
+  const plan = analyzeLinkAndPlan(observed ? probe : {
+    host, port, preferredFamily: "none", timestamp: probe.timestamp, version: probe.version
+  }, {
+    sshAlias: alias, sshUser: user, clientOs: s.os, proxyJump: vps ? s.proxyJump || undefined : undefined
+  });
+  return { alias, blockContent: generateSshConfig(plan, { locale: s.locale, includeComments: false }) };
+}
+
+async function configureSsh(s: State, action: "apply-ssh-config" | "remove-ssh-config") {
+  const selected = devices(s.mode);
+  if (action === "remove-ssh-config") {
+    // Remember successful writes independently, including a partially completed dual write.
+    const written = selected.filter(device => s.writtenAliases[device]);
+    for (const device of written.length ? written : selected) {
+      const alias = s.writtenAliases[device] ?? sshBlock(s, device).alias;
+      await post(s, action, { alias });
+      delete s.writtenAliases[device];
+    }
+    return;
+  }
+  const blocks = selected.map(device => ({ device, block: sshBlock(s, device) }));
+  if (new Set(blocks.map(b => b.block.alias.toLowerCase())).size !== blocks.length) throw Error("Duplicate alias");
+  for (const { block, device } of blocks) {
+    await post(s, action, block);
+    s.writtenAliases[device] = block.alias;
+  }
+}
+
+async function measure(s: State, passwords: Passwords) {
+  const router = s.mode === "vps-only" ? undefined : connection(s, "router", passwords);
+  if (s.mode !== "router-only") {
+    const data = await post(s, "probe", request(s, "probe"));
+    const reports = readReports(data.report);
+    if (reports[0]!.host !== sanitizeHost(s.host.trim()) || reports[0]!.port !== s.port) throw Error("Unexpected target");
+    loadReports(s, reports, "live");
+  }
+  if (router) s.snapshot = routerSnapshot((await post(s, "inspect-router", router)).snapshot);
+}
+
+function payload(s: State, passwords: Passwords, action: "preview" | "confirm" | "rollback") {
+  const { locale, profile: profileId, routerProfile: routerProfileId, bandwidth: bandwidthMbps,
+    os: clientOs, hardenSsh, applyFirewall, includePmtu } = s;
+  const rollback = action === "rollback";
+  const options = rollback ? {} : { dryRun: action === "preview" };
+  if (s.mode === "router-only") return {
+    conn: connection(s, "router", passwords), routerProfileId, locale, ...options
+  };
+  const vpsConn = connection(s, "vps", passwords);
+  const settings = rollback ? {} : {
+    bandwidthMbps, clientOs, openPorts: extraPorts(s), hardenSsh, applyFirewall, includePmtu, ...options
+  };
+  if (s.mode === "vps-only") return { conn: vpsConn, profileId, locale, ...settings };
+  const routerConn = connection(s, "router", passwords);
+  return rollback ? { vpsConn, routerConn, locale } : { vpsConn, routerConn, profileId, routerProfileId, locale, ...settings };
+}
+
+interface TuneResponse {
+  dryRun?: boolean;
+  bundle?: GeneratedBundle;
+  routerBundle?: GeneratedRouterBundle;
+  dualBundle?: GeneratedDualBundle;
+  beforePlan?: OptimizationPlan;
+  afterPlan?: OptimizationPlan;
+  beforeRouter?: RouterPlan;
+  afterRouter?: RouterPlan;
+  beforeDual?: DualSyncPlan;
+  afterDual?: DualSyncPlan;
+  comparison?: TuningComparisonReport;
+  exec?: Execution;
+  vpsExec?: Execution;
+  routerExec?: Execution;
+}
+interface Execution {
+  ok?: boolean;
+  success?: boolean;
+  exitCode?: number;
+  backupDir?: string;
+}
+
+function preview(s: State, data: TuneResponse): Preview {
+  const scripts: Preview["scripts"] = [];
+  const dual = data.dualBundle;
+  if (data.dryRun === false || (s.mode === "dual-sync" && !dual?.safety?.passed)) throw Error("Invalid preview");
+  for (const device of devices(s.mode)) {
+    const { host, port, user } = target(s, device);
+    const vps = device === "vps";
+    const bundle = vps ? dual?.vps ?? data.bundle : dual?.router ?? data.routerBundle;
+    if (!bundle?.safety?.passed) throw Error("Unsafe bundle");
+    const content = "applyScript" in bundle ? bundle.applyScript : bundle.routerApplyScript;
+    if (!content?.trim()) throw Error("Missing script");
+    const plan = vps ? data.beforeDual?.vps ?? data.beforePlan : data.beforeDual?.router ?? data.beforeRouter;
+    const settings = (plan?.sysctl ?? []).map(p => `${p.key} = ${p.value}`);
+    if (plan && "uciChanges" in plan) {
+      for (const change of plan.uciChanges) settings.push(`${change.section}.${change.option} = ${change.value}`);
+    }
+    scripts.push({
+      name: vps ? "apply.sh" : "router-apply.sh", content, settings,
+      target: `${vps ? s.profile : s.routerProfile} · ${user}@${host} · ${port}`
+    });
+  }
+  return { scripts };
+}
+
+async function complete(s: State, data: TuneResponse, passwords: Passwords) {
+  if (data.dryRun) throw Error("Unexpected dry run");
+  const beforeVps = data.beforeDual?.vps ?? data.beforePlan;
+  const beforeRouter = data.beforeDual?.router ?? data.beforeRouter;
+  let afterVps = data.afterDual?.vps ?? data.afterPlan ?? data.comparison?.vpsDiff?.after;
+  let afterRouter = data.afterDual?.router ?? data.afterRouter;
+  // The CLI normally returns the automatic re-probe. Never substitute demo data for a missing observation.
+  if (!data.comparison) {
+    if (beforeVps && !afterVps) {
+      const { report } = await post(s, "probe", request(s, "probe"));
+      afterVps = analyzeLinkAndPlan(readReports(report)[0]!, {
+        profileId: s.profile, bandwidthMbps: s.bandwidth, clientOs: s.os
+      });
+    }
+    if (beforeRouter && !afterRouter) {
+      const { snapshot } = await post(s, "inspect-router", connection(s, "router", passwords));
+      afterRouter = analyzeRouterAndPlan(routerSnapshot(snapshot), { profileId: s.routerProfile, vpsPlan: afterVps });
+    }
+  }
+  const result = data.comparison ?? buildTuningComparison({
+    mode: s.mode, beforeVps, afterVps, beforeRouter, afterRouter,
+    backups: {
+      vpsBackupDir: (data.vpsExec ?? (s.mode === "vps-only" ? data.exec : undefined))?.backupDir,
+      routerBackupDir: (data.routerExec ?? (s.mode === "router-only" ? data.exec : undefined))?.backupDir
+    }
+  });
+  if (result.mode !== s.mode || !Array.isArray(result.metrics) || !result.backups ||
+      !Array.isArray(result.remainingFindings) || !Array.isArray(result.resolvedFindings) ||
+      ![result.scoreDelta, result.beforeScore, result.afterScore, result.vpsResolvedCount, result.routerResolvedCount]
+        .every(Number.isFinite)) throw Error("Invalid comparison");
+  if (afterVps?.probe) {
+    const probe = readReports(afterVps.probe)[0]!;
+    if (probe.host === sanitizeHost(s.host.trim()) && probe.port === s.port) {
+      s.reports = [probe];
+      s.index = 0;
+      s.source = "live";
+      s.preset = "";
+      s.draft = undefined;
+    }
+  }
+  if (afterRouter?.snapshot) s.snapshot = routerSnapshot(afterRouter.snapshot);
+  s.result = result;
+  s.showResult = true;
+}
+
+export async function runTuning(s: State, action: TuningAction, passwords: Passwords) {
+  if (!s.local || s.busy || (action === "confirm") !== !!s.preview) throw Error("Unavailable");
+  s.busy = action;
+  s.preview = undefined;
+  s.showResult = false;
+  try {
+    if (action === "measure") return await measure(s, passwords);
+    if (action === "apply-ssh-config" || action === "remove-ssh-config") return await configureSsh(s, action);
+    const device = { "vps-only": "vps", "router-only": "router", "dual-sync": "dual" }[s.mode];
+    const endpoint = (action === "rollback" ? "rollback-" : "tune-") + device;
+    const data: TuneResponse = await post(s, endpoint, payload(s, passwords, action));
+    for (const exec of [data.exec, data.vpsExec, data.routerExec]) {
+      if (exec && (exec.ok === false || exec.success === false || exec.exitCode)) throw Error("Execution failed");
+    }
+    if (action === "preview") s.preview = preview(s, data);
+    else if (action === "confirm") await complete(s, data, passwords);
+    else {
+      s.result = undefined;
+      if (s.mode !== "vps-only") s.snapshot = undefined;
+    }
+  } finally {
+    s.busy = undefined;
+  }
+}

@@ -1,4 +1,4 @@
-import type { ClientOs, HostProbeReport, RemoteSystemSnapshot, StackStats } from "@vps-smooth/core";
+import type { ClientOs, HostProbeReport, Locale, RemoteSystemSnapshot, RouterSystemSnapshot, StackStats } from "@vps-smooth/core";
 import { sanitizeHost, sanitizePort } from "@vps-smooth/generator";
 
 type Data = Record<string, unknown>;
@@ -45,6 +45,23 @@ export function snapshot(input: unknown): RemoteSystemSnapshot {
       "diskUsedPct", "mtuProbing", "sshPort", "journalUsedMb"),
     ...pick(data, boolean, "hasIptablesReject", "passwordAuthEnabled", "isOci"),
     ...(available && { availableCongestion: available.map(string) })
+  };
+}
+
+export function routerSnapshot(input: unknown): RouterSystemSnapshot {
+  const data = record(input);
+  const list = (v: unknown) => {
+    if (!Array.isArray(v)) throw Error("Invalid capabilities");
+    return v.map(string);
+  };
+  return {
+    osFamily: data.osFamily === undefined ? undefined : choice(data.osFamily, "openwrt", "linux"),
+    sshDaemon: data.sshDaemon === undefined ? undefined : choice(data.sshDaemon, "dropbear", "openssh", "unknown"),
+    ...pick(data, string, "distro", "arch", "kernel", "congestionControl", "defaultQdisc", "lanIface"),
+    ...pick(data, number, "ramMb", "cpuCores", "rpFilter", "acceptRedirects", "conntrackMax", "conntrackCount",
+      "conntrackTcpEstablished", "flowOffloading", "wanMtu"),
+    ...pick(data, boolean, "isSideRouter", "mtuFixEnabled", "packetSteering"),
+    ...pick(data, list, "availableCongestion", "availableQdiscs")
   };
 }
 
@@ -109,7 +126,8 @@ export interface Bootstrap {
   mode: "local";
   apiBase: string;
   defaultOs: ClientOs;
-  preloadedReports: HostProbeReport[];
+  defaultLocale?: Locale;
+  preloadedReports?: HostProbeReport[];
 }
 
 export function parseBootstrap(text?: string | null): Bootstrap | undefined {
@@ -121,6 +139,7 @@ export function parseBootstrap(text?: string | null): Bootstrap | undefined {
     if (apiBase && (!/^\/[\w/-]*$/.test(apiBase) || apiBase.includes("//"))) return;
     return {
       mode: "local", apiBase: apiBase.replace(/\/$/, ""),
+      defaultLocale: data.defaultLocale === undefined ? undefined : choice(data.defaultLocale, "zh", "en"),
       defaultOs: choice(data.defaultOs ?? "linux", "windows", "macos", "linux"),
       preloadedReports: data.preloadedReports === undefined ||
         (Array.isArray(data.preloadedReports) && !data.preloadedReports.length)

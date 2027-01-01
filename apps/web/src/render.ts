@@ -1,4 +1,5 @@
-import { CORE_VERSION, type AuditFinding } from "@vps-smooth/core";
+import type { AuditFinding } from "@vps-smooth/core";
+import { dialog, fullComparison } from "./dialogs.js";
 import { audit } from "./audit.js";
 import { compareChart } from "./charts.js";
 import { serverView, sshView } from "./config.js";
@@ -6,6 +7,8 @@ import { comparison, difference, views, type State } from "./state.js";
 import {
   activeClass, button, dropzone, escape, field, finding, heading, icon, num, translate, type Icon, type T
 } from "./ui.js";
+
+export const WEB_VERSION = "1.0.0";
 
 function compareView(s: State, t: T) {
   const { rankings, verdict, verdictZh, best } = comparison(s);
@@ -37,6 +40,7 @@ function compareView(s: State, t: T) {
 }
 
 function diffView(s: State, t: T) {
+  if (s.result) return fullComparison(s, t);
   const d = difference(s);
   const { summary: a } = d.before, { summary: b } = d.after;
   const delta = (value: number | undefined, unit = "", higher = false) => {
@@ -75,16 +79,16 @@ export function modeText(s: State) {
 export function render(s: State) {
   const t = translate(s.locale);
   const labels = {
-    probe: t("链路体检", "Link Audit"), ssh: t("SSH 丝滑配置", "SSH Client"), server: t("服务端优化", "Server Tuning"),
+    probe: t("链路体检", "Link Audit"), ssh: t("SSH 丝滑配置", "SSH Client"), server: t("双端优调", "Server & Router"),
     compare: t("多节点横评", "Multi-Node"), diff: t("调优对比", "Before & After")
   };
   const icons: Icon[] = ["pulse", "terminal", "server", "chart", "diff"];
-  const compactLabels = [t("体检", "Audit"), "SSH", t("服务端", "Server"), t("横评", "Nodes"), t("对比", "Diff")];
+  const compactLabels = [t("体检", "Audit"), "SSH", t("双端优调", "Tuning"), t("横评", "Nodes"), t("对比", "Diff")];
   const content = { probe: audit, ssh: sshView, server: serverView, compare: compareView, diff: diffView };
   const light = s.theme === "light";
   const theme = light ? t("深海蓝宝石", "Dark Sapphire") : t("浅色珠光", "Light Pearlescent");
-  return `<header class="glass dock row">
-    <div class="brand row"><span class="logo">${icon("pulse")}</span>VPS Smooth<small>v${CORE_VERSION}</small></div>
+  return `<header class="glass dock row"${s.busy ? " inert" : ""}>
+    <div class="brand row"><span class="logo">${icon("pulse")}</span>VPS Smooth<small>v${WEB_VERSION}</small></div>
     <nav class="row" aria-label="${t("工作台", "Workbench")}">
       ${views.map((view, i) => `<button class="row${activeClass(s.view === view)}" data-view="${view}"
         aria-label="${labels[view]}" ${s.view === view ? 'aria-current="page"' : ""}>${icon(icons[i]!)}
@@ -96,5 +100,6 @@ export function render(s: State) {
       <button class="round" data-action="theme" title="${theme}" aria-label="${theme}">${icon(light ? "moon" : "sun")}</button>
     </div>
   </header>
-  <main data-view-name="${s.view}" aria-label="${labels[s.view]}">${content[s.view](s, t)}</main>`;
+  <main data-view-name="${s.view}" aria-label="${labels[s.view]}"${s.busy ? ' inert aria-busy="true"' : ""}>${content[s.view](s, t)}</main>
+  ${dialog(s, t)}`;
 }

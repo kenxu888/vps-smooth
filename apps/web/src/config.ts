@@ -1,6 +1,8 @@
 import { VPS_PROFILES, computeSysctlPlan, createSimulatedProbe, type ClientOs } from "@vps-smooth/core";
-import { generateOptimizationBundle, generateSshConfig } from "@vps-smooth/generator";
-import { active, currentPlan, files, type State } from "./state.js";
+import { generateDualOptimizationBundle, generateSshConfig } from "@vps-smooth/generator";
+import { active, currentPlan, example, files, routerFiles, type State } from "./state.js";
+import { fileTabs, tuningPlan } from "./plans.js";
+import { alignment, routerProfiles, workbench } from "./workbench.js";
 import { activeClass, button, escape, field, heading, icon, profileName, toggle, translate, type T } from "./ui.js";
 
 export function highlight(text: string, markdown = false) {
@@ -15,16 +17,17 @@ export function highlight(text: string, markdown = false) {
 }
 
 export function artifact(s: State) {
-  const plan = currentPlan(s);
   if (s.view === "ssh") {
-    const generated = generateSshConfig(plan, { locale: s.locale });
+    const generated = generateSshConfig(currentPlan(s), { locale: s.locale });
     return { name: "ssh_config", content: s.draft ?? generated };
   }
-  // generateOptimizationBundle invokes validateGeneratedBundle on these exact artifacts.
-  const bundle = generateOptimizationBundle(plan, {
+  const bundle = generateDualOptimizationBundle(tuningPlan(s), {
     locale: s.locale, hardenSsh: s.hardenSsh, applyFirewall: s.applyFirewall
   });
-  return { name: files[s.tab], content: bundle[s.tab], safety: bundle.safety };
+  const tab = s.tab in fileTabs(s.mode) ? s.tab : s.mode === "router-only" ? "routerApplyScript" : "applyScript";
+  const content = tab === "dualAuditPlanMarkdown" ? bundle.dualAuditPlanMarkdown :
+    tab in routerFiles ? bundle.router![tab as keyof typeof routerFiles] : bundle.vps![tab as keyof typeof files];
+  return { name: fileTabs(s.mode)[tab]!, content, safety: bundle.safety };
 }
 
 export function viewer(s: State) {
@@ -34,12 +37,13 @@ export function viewer(s: State) {
     const { name, content, safety } = artifact(s);
     const safe = !safety || safety.passed;
     const status = !safety ? "" : safety.passed
-      ? `<div class="safety good row">${icon("shield")}${t("防锁死校验通过 · 零 iptables -F · 保留 SSH 端口 · 一键可回滚",
-        "Safety checks passed · No iptables -F · SSH port preserved · Rollback included")}</div>`
+      ? `<div class="safety good row">${icon("shield")}${s.mode === "vps-only" ? t("防锁死校验通过 · 零 iptables -F · 保留 SSH 端口 · 一键可回滚",
+        "Safety checks passed · No iptables -F · SSH port preserved · Rollback included") :
+        t("防锁死校验通过 · 保留 LAN 和 SSH 设置 · 一键可回滚", "Safety checks passed · LAN and SSH access preserved · Rollback included")}</div>`
       : `<div class="safety error">${escape([...safety.errors, ...safety.warnings].join(" · "))}</div>`;
     const title = ssh ? `<strong class="row">${icon("terminal")}~/.ssh/config</strong>` :
-      `<div class="row tabs">${Object.entries(files).map(([id, label]) =>
-        `<button data-tab="${id}" aria-pressed="${s.tab === id}" class="${activeClass(s.tab === id)}">${label}</button>`).join("")}</div>`;
+      `<div class="row tabs">${Object.entries(fileTabs(s.mode)).map(([id, label]) =>
+        `<button data-tab="${id}" aria-pressed="${name === label}" class="${activeClass(name === label)}">${label}</button>`).join("")}</div>`;
     return `${status}<div class="editor">
       <div class="row toolbar">${title}
         <div class="row">
@@ -106,8 +110,9 @@ const profiles = VPS_PROFILES.map(profile => {
 
 export function serverView(s: State, t: T) {
   return `<div class="panels">
-    <section class="glass panel">
-      ${heading("server", t("服务端优化", "Server Tuning"), `<span class="hostname">${escape(active(s).host)} · ${s.bandwidth} Mbps</span>`)}
+    ${workbench(s, t)}
+    ${s.mode !== "router-only" ? `<section class="glass panel">
+      ${heading("server", t("VPS 规格", "VPS profile"), `<span class="hostname">${example(s) ? t("示例", "Sample") + " · " : ""}${escape(active(s).host)} · ${s.bandwidth} Mbps</span>`)}
       <div class="three profiles">${profiles.map(({ profile: p, cap }) =>
         `<button class="profile${activeClass(p.id === s.profile)}" data-profile="${p.id}" aria-pressed="${p.id === s.profile}">
           <span class="row"><b>${icon("chip")}${profileName(t, p)}</b>${p.id === s.profile ? icon("check") : ""}</span>
@@ -121,7 +126,9 @@ export function serverView(s: State, t: T) {
         </div>
         ${field("ports", t("额外开放 TCP 端口", "Extra TCP ports"), s.ports, { placeholder: "80, 443", disabled: !s.applyFirewall })}
       </div>
-    </section>
+    </section>` : ""}
+    ${s.mode !== "vps-only" ? routerProfiles(s, t) : ""}
+    ${alignment(s, t)}
     <section class="glass panel" id="viewer">${viewer(s)}</section>
   </div>`;
 }

@@ -1,21 +1,14 @@
 import { PRESET_SCENARIOS, RULE_CATALOG, VPS_PROFILES, type OptimizationPlan } from "@vps-smooth/core";
 import { latency, meter, ring } from "./charts.js";
 import { active, currentPlan, example, type State } from "./state.js";
+import { routerAudit, routerSelect, workbench } from "./workbench.js";
 import {
-  button, dropzone, escape, field, finding, heading, icon, num, profileName, selected, toggle, translate, type Icon, type T
+  button, dropzone, escape, field, finding, heading, icon, num, profileName, selected, translate, type Icon, type T
 } from "./ui.js";
 
 function liveControls(s: State, t: T) {
   const disabled = !!s.busy;
   return `<div class="stack">
-    <h3 class="row">${icon("pulse")}${t("本地实测", "Live probe")}</h3>
-    ${field("host", t("IP 或主机名", "IP or hostname"), s.host, { placeholder: "vps.example.com", disabled })}
-    <div class="two">
-      ${field("port", t("端口", "Port"), s.port, { min: 1, max: 65535, disabled })}
-      ${field("count", t("采样次数", "Samples"), s.count, { min: 1, max: 30, disabled })}
-    </div>
-    ${toggle("includePmtu", t("探测路径 MTU", "Probe path MTU"), s.includePmtu)}
-    ${button("probe", s.busy === "probe" ? t("实测中…", "Probing…") : t("开始实测", "Start probe"), "pulse", "primary", disabled)}
     <details><summary>${t("SSH 只读校准", "Read-only SSH calibration")}</summary>
       <div class="stack">
       <small>${example(s) ? t("请先实测或导入目标主机。", "Probe or import the target first.") :
@@ -63,6 +56,7 @@ function controls(s: State, t: T) {
         <select name="profile">${VPS_PROFILES.map(p => `<option value="${p.id}"${selected(p.id === s.profile)}>${profileName(t, p)}</option>`).join("")}</select>
       </label>
       ${s.local ? bandwidth(s, t) : ""}
+      ${s.mode === "dual-sync" ? routerSelect(s, t) : ""}
     </div>
     <hr>
     ${s.local ? liveControls(s, t) : simulator(s, t)}
@@ -79,7 +73,7 @@ function health(s: State, plan: OptimizationPlan, t: T) {
   };
   const dimensions = {
     latency: t("延迟", "Latency"), stability: t("稳定性", "Stability"), mtu: "MTU",
-    oci: t("OCI 适配", "OCI fit"), ssh: "SSH", security: t("安全", "Security")
+    oci: t("OCI 适配", "OCI fit"), ssh: "SSH", security: t("安全", "Security"), router: t("路由器", "Router")
   };
   const colors = ["blue", "cyan", "purple", "orange", "indigo", "teal"];
   const icons: Icon[] = ["clock", "pulse", "layers", "server", "terminal", "shield"];
@@ -173,9 +167,13 @@ function diagnostics(s: State, plan: OptimizationPlan, t: T) {
 export function auditResults(s: State) {
   const t = translate(s.locale);
   const plan = currentPlan(s);
-  return health(s, plan, t) + visualization(s, plan, t) + diagnostics(s, plan, t);
+  return health(s, plan, t) + visualization(s, plan, t) +
+    (s.mode === "dual-sync" ? routerAudit(s, t) : "") + diagnostics(s, plan, t);
 }
 
 export function audit(s: State, t: T) {
-  return `<div class="layout">${controls(s, t)}<div class="panels" id="audit-results">${auditResults(s)}</div></div>`;
+  return `<div class="panels">${workbench(s, t)}
+    ${s.mode === "router-only" ? routerAudit(s, t) :
+      `<div class="layout">${controls(s, t)}<div class="panels" id="audit-results">${auditResults(s)}</div></div>`}
+  </div>`;
 }
