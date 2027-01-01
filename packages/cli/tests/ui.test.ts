@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildTuningComparison, createSimulatedProbe } from "@vps-smooth/core";
-import type { RemoteScriptResult, SshConnectionInput } from "@vps-smooth/probe";
+import { SshCommandError, type RemoteScriptResult, type SshConnectionInput } from "@vps-smooth/probe";
 import { defaultOs, detectOsLocale } from "../src/args.js";
 import { startUiServer, type UiOptions, type UiServer } from "../src/ui.js";
 import { verification } from "./connectivity.js";
@@ -29,8 +29,9 @@ function post(ui: UiServer, path: string, data: unknown, origin: string | null =
 }
 
 const report = createSimulatedProbe({ host: "node.invalid", sampleCount: 2 });
-const routes = ["probe", "probe-many", "inspect", "inspect-router", "pick-key", "apply-ssh-config", "remove-ssh-config",
-  "tune-vps", "tune-router", "tune-dual", "rollback-vps", "rollback-router", "rollback-dual"].map(s => "/api/" + s);
+const routes = ["probe", "probe-many", "inspect", "inspect-router", "reset-host-key", "pick-key",
+  "apply-ssh-config", "remove-ssh-config", "tune-vps", "tune-router", "tune-dual",
+  "rollback-vps", "rollback-router", "rollback-dual"].map(s => "/api/" + s);
 const vpsConn = { host: report.host, user: "dev", port: 22, authMode: "password", password: randomUUID() } as const;
 const routerConn = { host: "router.invalid", user: "root", port: 2222, authMode: "password", password: randomUUID() } as const;
 const router = { osFamily: "openwrt", isSideRouter: true, rpFilter: 1, mtuFixEnabled: false } as const;
@@ -211,6 +212,82 @@ describe("loopback workbench", () => {
     expect(await api(fail, "inspect-router", routerConn, 400)).toEqual({
       ok: false, error: "Invalid request or operation failed"
     });
+  });
+
+  it.each([
+    { path: "inspect-router", conn: routerConn, message: "SSH router inspection failed" },
+    { path: "inspect", conn: vpsConn, message: "SSH inspection failed" }
+  ])("reports a changed host key on $path without exposing credentials or resetting it", async ({ path, conn, message }) => {
+    const failure = Object.assign(new SshCommandError(message, "host-key-changed"), { stderr: "diagnostics " + conn.password });
+    const inspect = vi.fn().mockRejectedValue(failure);
+    const resetKnownHostKey = vi.fn();
+    const ui = await listen({ inspectRemoteViaSsh: inspect, inspectRouterViaSsh: inspect, resetKnownHostKey });
+    expect(await api(ui, path, conn, 502)).toEqual({ ok: false, errorCode: "host-key-changed", error: message });
+    expect(resetKnownHostKey).not.toHaveBeenCalled();
+  });
+
+  it.each(["auth-failed", "connection-refused", "timeout", "host-unreachable", "key-permissions", "ssh-not-found"] as const)(
+    "preserves the SSH error code %s without password authentication", async code => {
+      const message = "SSH inspection failed";
+      const ui = await listen({ inspectRemoteViaSsh: async () => { throw new SshCommandError(message, code); } });
+      expect(await api(ui, "inspect", { host: report.host }, 502)).toEqual({ ok: false, errorCode: code, error: message });
+    }
+  );
+
+  it.each([
+    { port: undefined, target: "node.invalid" },
+    { port: 22, target: "node.invalid" },
+    { port: 2222, target: "[node.invalid]:2222" }
+  ])("resets only the validated host and port for $target (port $port)", async ({ port, target }) => {
+    const resetKnownHostKey = vi.fn(async () => ({ ok: true, target, extra: "ignored" }));
+    const ui = await listen({ resetKnownHostKey });
+    const result = await api(ui, "reset-host-key", { host: "NODE.invalid", port, runner: "ignored" });
+    expect(result).toEqual({ ok: true, target });
+    expect(resetKnownHostKey).toHaveBeenCalledExactlyOnceWith({ host: "node.invalid", port: port ?? 22 });
+  });
+
+  it("rejects invalid endpoints before attempting a host key reset", async () => {
+    const resetKnownHostKey = vi.fn();
+    const ui = await listen({ resetKnownHostKey });
+    const host = report.host;
+    for (const input of [{}, { host: "-bad" }, { host: "bad host" }, { host, port: 0 }, { host, port: 65536 },
+      { host, port: 1.5 }, { host, port: "22" }]) {
+      await api(ui, "reset-host-key", input, 400);
+    }
+    expect(resetKnownHostKey).not.toHaveBeenCalled();
+  });
+
+  it("preserves a thrown SSH command error during rollback without returning diagnostics", async () => {
+    const failure = new SshCommandError("SSH client not found", "ssh-not-found");
+    const executeRemoteScript = vi.fn().mockRejectedValue(Object.assign(failure, { stderr: vpsConn.password }));
+    const ui = await listen({ executeRemoteScript });
+    expect(await api(ui, "rollback-vps", { conn: vpsConn }, 502)).toEqual({
+      ok: false, errorCode: "ssh-not-found", error: failure.message
+    });
+  });
+
+  it("still restores the router if the VPS command throws during a manual dual rollback", async () => {
+    const executeRemoteScript = vi.fn().mockRejectedValueOnce(new SshCommandError("SSH command failed", "auth-failed"))
+      .mockResolvedValueOnce(exec);
+    const ui = await listen({ executeRemoteScript });
+    expect(await api(ui, "rollback-dual", { vpsConn, routerConn })).toMatchObject({
+      ok: false, errorCode: "auth-failed", vpsExec: { ok: false }, routerExec: { ok: true }
+    });
+    expect(executeRemoteScript).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps both rollback results and the SSH code if a dual apply throws after the router write", async () => {
+    const executeRemoteScript = vi.fn().mockResolvedValueOnce(exec)
+      .mockRejectedValueOnce(new SshCommandError("SSH command failed", "timeout")).mockResolvedValue(exec);
+    const ui = await listen({
+      probeHost: async () => report, inspectRemoteViaSsh: async () => ({}),
+      inspectRouterViaSsh: async () => router, executeRemoteScript
+    });
+    expect(await api(ui, "tune-dual", { vpsConn, routerConn })).toMatchObject({
+      ok: false, errorCode: "timeout", autoRolledBack: true, rollbackSucceeded: true,
+      vpsRollbackExec: { ok: true }, routerRollbackExec: { ok: true }
+    });
+    expect(executeRemoteScript).toHaveBeenCalledTimes(4);
   });
 
   it("validates connections and tuning inputs before any probe, inspection or write", async () => {
@@ -464,7 +541,8 @@ describe("loopback workbench", () => {
     }
     const probeHost = vi.fn(async () => report);
     const pickLocalKeyFile = vi.fn();
-    const ui = await listen({ probeHost, pickLocalKeyFile });
+    const resetKnownHostKey = vi.fn();
+    const ui = await listen({ probeHost, pickLocalKeyFile, resetKnownHostKey });
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const req = request(ui.url, { headers: { Host: "evil.example:" + ui.port } }, res => {
         res.resume();
@@ -484,11 +562,13 @@ describe("loopback workbench", () => {
     }
     expect(probeHost).not.toHaveBeenCalled();
     expect(pickLocalKeyFile).not.toHaveBeenCalled();
+    expect(resetKnownHostKey).not.toHaveBeenCalled();
   });
 
   it("requires an allowed Host even when the Origin matches and accepts the exact localhost pair", async () => {
     const pickLocalKeyFile = vi.fn();
-    const ui = await listen({ inspectRouterViaSsh: async () => router, pickLocalKeyFile });
+    const resetKnownHostKey = vi.fn();
+    const ui = await listen({ inspectRouterViaSsh: async () => router, pickLocalKeyFile, resetKnownHostKey });
     function send(path: string, host: string) {
       return new Promise<number | undefined>((resolve, reject) => {
         const req = request(new URL(path, ui.url), { method: "POST", headers: { Host: host, Origin: "http://" + host } }, res => {
@@ -501,6 +581,7 @@ describe("loopback workbench", () => {
     }
     for (const path of routes) expect(await send(path, "localhost.invalid:" + ui.port)).toBe(403);
     expect(pickLocalKeyFile).not.toHaveBeenCalled();
+    expect(resetKnownHostKey).not.toHaveBeenCalled();
     expect(await send("/api/inspect-router", "localhost:" + ui.port)).toBe(200);
   });
 
