@@ -1,6 +1,6 @@
 export { PROBE_VERSION, PROBE_VERSION as PACKAGE_VERSION } from "./version.js";
 export type {
-  HostProbeReport, PmtuProbe, RemoteSystemSnapshot, SshBannerProbe, StackStats, TcpProbeSample
+  HostProbeReport, PmtuProbe, RemoteSystemSnapshot, RouterSystemSnapshot, SshBannerProbe, StackStats, TcpProbeSample
 } from "@vps-smooth/core";
 export type { CommandResult, CommandRunner } from "./command.js";
 export {
@@ -14,3 +14,9 @@ export { probeHost, probeMany, type DnsLookup, type ProbeHostOptions, type Probe
 export {
   REMOTE_INSPECT_SCRIPT, parseRemoteSnapshot, inspectRemoteViaSsh, type RemoteInspectOptions
 } from "./remote-inspect.js";
+export {
+  validateSshConnection, runSshCommand, type SshConnectionInput, type SshExecResult, type SshProcessRunner
+} from "./ssh-auth.js";
+export { ROUTER_INSPECT_SCRIPT, parseRouterSnapshot, inspectRouterViaSsh } from "./router-inspect.js";
+export { executeRemoteScript, type RemoteScriptResult } from "./remote-exec.js";
+export { applyLocalSshConfig, removeLocalSshConfig, type LocalSshConfigResult } from "./local-ssh-config.js";
