@@ -30,6 +30,19 @@
 
 ---
 
+## Real-World Benchmark (Oracle Cloud SJC ARM A1 4C+24G · Off-Peak)
+
+Measured after dual-sync tuning on **Oracle Cloud San Jose (SJC) ARM A1 4C+24G + local OpenWrt side router** during off-peak hours: **`1,713.87 Mbps`** download with `163 ms` idle ping and `188 ms / 169 ms` loaded latency (minimal bufferbloat).
+
+<div align="center">
+  <img src="docs/assets/benchmark-sjc-speedtest.png" alt="Oracle Cloud SJC 4C+24G Off-Peak Speedtest Benchmark" width="340" />
+</div>
+
+> [!NOTE]
+> Off-peak reference measurement on a multi-gigabit local network + Wi-Fi 7 setup. Actual throughput and latency depend on your ISP, routing path, and peak-hour congestion.
+
+---
+
 ## Visual Preview (iOS 27 Volumetric Liquid Glass · Light Pearlescent & Dark Sapphire)
 
 ### 1. Light Pearlescent · Link Audit & Direct Connection (Connect Login + Private Key Guide & Native Browse Picker + 3D Score Ring)
