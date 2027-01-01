@@ -2,7 +2,10 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { PRESET_SCENARIOS, ROUTER_PRESETS, analyzeDualSyncPlan, buildTuningComparison, type TuningMode } from "@vps-smooth/core";
+import {
+  PRESET_SCENARIOS, ROUTER_PRESETS, analyzeDualSyncPlan, buildTuningComparison,
+  evaluateConnectivityVerification, formatTuningComparisonMarkdown, type TuningMode
+} from "@vps-smooth/core";
 import { generateDualOptimizationBundle } from "@vps-smooth/generator";
 
 const dist = new URL("../dist/", import.meta.url);
@@ -73,10 +76,12 @@ describe("static distribution", () => {
 function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
   const handlers: Record<string, (event: unknown) => Promise<void>> = {};
   const showModal = vi.fn();
+  const focus = vi.fn();
   const app = {
     innerHTML: "",
     querySelector(selector: string) {
       if (selector === "dialog" && this.innerHTML.includes("<dialog")) return { showModal, addEventListener() {} };
+      if (selector === "#sheet-title" || selector === '[data-action="help"]') return { focus: () => focus(selector) };
       return null;
     },
     querySelectorAll: () => [],
@@ -90,6 +95,10 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
   const comparison = buildTuningComparison({
     mode, beforeVps: beforeDual!.vps, afterVps: afterDual!.vps,
     beforeRouter: beforeDual!.router, afterRouter: afterDual!.router,
+    connectivity: evaluateConnectivityVerification([
+      { id: "lan", scope: "intranet", target: "gateway", label: "Gateway", labelZh: "内网网关", passed: true, latencyMs: 0 },
+      { id: "wan", scope: "internet", target: "example.com", label: "Public DNS", labelZh: "公网解析", passed: true, latencyMs: 14 }
+    ]),
     backups: {
       ...(beforeDual!.vps && { vpsBackupDir: "/var/backups/vps-smooth/check" }),
       ...(beforeDual!.router && { routerBackupDir: "/etc/vps-smooth-backup/check" })
@@ -108,7 +117,9 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
     textContent: JSON.stringify({ mode: "local", apiBase: "", defaultLocale: "zh", defaultOs: "linux", preloadedReports: [pair[0]] })
   };
   const documentElement = { lang: "zh", dataset: {} };
-  const document = { documentElement, getElementById: (id: string) => elements[id] ?? null };
+  const link = { href: "", download: "", click: vi.fn() };
+  const createObjectURL = vi.fn((_blob: Blob) => "blob:report");
+  const document = { documentElement, getElementById: (id: string) => elements[id] ?? null, createElement: () => link };
   const writeText = vi.fn();
   const navigator = { language, languages: [language], clipboard: { writeText } };
   const window = { addEventListener() {}, scrollTo() {}, setTimeout() {} };
@@ -117,11 +128,14 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
     constructor(readonly name: string, readonly value: string, readonly type: string, readonly device: string) {}
     closest() { return { dataset: { device: this.device } }; }
   }
-  runInNewContext(read("app.js"), { document, navigator, window, fetch, HTMLInputElement: Input, clearTimeout() {} });
+  runInNewContext(read("app.js"), {
+    document, navigator, window, fetch, HTMLInputElement: Input, clearTimeout() {},
+    Blob, URL: { createObjectURL, revokeObjectURL() {} }, setTimeout: window.setTimeout
+  });
   const click = (dataset: Record<string, string>, device?: string) =>
     handlers.click!({ target: { closest: () => ({ dataset, closest: () => ({ dataset: { device } }) }) } });
   return {
-    app, fetch, click, documentElement, writeText, showModal, comparison, dualBundle,
+    app, fetch, click, documentElement, writeText, showModal, comparison, dualBundle, focus, link, createObjectURL,
     action: (action: string) => click({ action }),
     input: (device: string, name: string, value: string, type = "text") =>
       handlers.input!({ target: new Input(name, value, type, device) }),
@@ -130,6 +144,36 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
 }
 
 describe("bundled one-click workflow", () => {
+  it.each(["zh-CN", "en-US"])("opens the %s guide and restores focus on Escape or Close", async language => {
+    const { app, action, showModal, escape, focus, fetch } = mountBundle(false, "vps-only", language);
+    const zh = language.startsWith("zh");
+    const label = zh ? "使用说明" : "User Guide";
+    const dockButton = app.innerHTML.match(/<button[^>]*data-action="help"[^>]*>/)?.[0];
+    expect(dockButton).toContain(`title="${label}"`);
+    expect(dockButton).toContain(`aria-label="${label}"`);
+    await action("help");
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(focus).toHaveBeenLastCalledWith("#sheet-title");
+    const sheet = app.innerHTML.slice(app.innerHTML.indexOf("<dialog"));
+    expect(sheet).toContain(`VPS Smooth ${label}`);
+    expect(sheet.match(/<section /g)).toHaveLength(4);
+    const headings = zh ? ["三种认证方式怎么选", "三种优调模式", "五步安全优调与内/外网双检验收", "常见提示与一键回滚"] :
+      ["Choosing SSH Authentication", "Three Tuning Modes", "5-Step Safe Workflow & Intranet/Internet Verification", "Tips & Instant Rollback"];
+    for (const text of [...headings, "ssh-agent", "~/.ssh", ".key", ".pem", "ImmortalWrt", "ICMP", 'data-action="close-dialog"']) {
+      expect(sheet).toContain(text);
+    }
+    expect(sheet.match(/<ol>([\s\S]*?)<\/ol>/)?.[1]?.match(/<li>/g)).toHaveLength(5);
+    expect(sheet).not.toMatch(/\sstyle=|<script|data-action="confirm"/);
+    await escape();
+    expect(app.innerHTML).not.toContain("<dialog");
+    expect(focus).toHaveBeenLastCalledWith('[data-action="help"]');
+    await action("help");
+    await action("close-dialog");
+    expect(app.innerHTML).not.toContain("<dialog");
+    expect(focus).toHaveBeenLastCalledWith('[data-action="help"]');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("cancels a preview without executing and clears password memory on target or auth change", async () => {
     const { click, action, input, escape, fetch, app } = mountBundle(true, "vps-only");
     await click({ auth: "password" }, "vps");
@@ -185,6 +229,83 @@ describe("bundled one-click workflow", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each(["zh", "en"] as const)("copies and downloads identical full %s Markdown in both comparison views", async locale => {
+    const { app, action, comparison, writeText, link, createObjectURL } = mountBundle(true, "vps-only");
+    if (locale === "en") await action("locale");
+    await action("preview");
+    await action("confirm");
+    const markdown = formatTuningComparisonMarkdown(comparison, locale);
+    for (const page of ["modal", "full"]) {
+      if (page === "full") await action("full-comparison");
+      const html = page === "modal" ? app.innerHTML.slice(app.innerHTML.indexOf("<dialog")) : app.innerHTML;
+      for (const text of locale === "zh" ? ["内/外网双检通过 · 已安全交付", "内网连通验收", "外网连通验收", "复制完整报告", "导出报告 .md"] :
+        ["Intranet & Internet verified · Delivered safely", "Intranet Verification", "Internet Verification", "Copy full report", "Export report .md"]) {
+        expect(html).toContain(text);
+      }
+      expect(html).toContain("0 ms");
+      expect(html).toContain('data-action="copy-summary"');
+      expect(html).toContain('data-action="export-report"');
+      await action("copy-summary");
+      expect(writeText).toHaveBeenLastCalledWith(markdown);
+      await action("export-report");
+      expect(link.download).toBe("vps-smooth-report.md");
+      expect(link.href).toBe("blob:report");
+      expect(await createObjectURL.mock.lastCall![0].text()).toBe(markdown);
+    }
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(link.click).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["vps-only", "router-only", "dual-sync"] as const)("opens the failed %s verification report after automatic rollback", async mode => {
+    const { app, click, action, input, fetch, comparison, showModal, writeText } = mountBundle(true, mode);
+    await click({ mode });
+    if (mode !== "vps-only") await input("router", "host", "router.example.invalid");
+    await action("preview");
+    const connectivity = evaluateConnectivityVerification([
+      comparison.connectivity!.checks[0]!,
+      { ...comparison.connectivity!.checks[1]!, passed: false, latencyMs: undefined, detailZh: "解析超时", detail: "Lookup timed out" }
+    ], { autoRolledBack: true, rollbackSucceeded: true });
+    const failed = { ...comparison, deliveryStatus: "rolled-back-on-check-failure" as const, connectivity };
+    fetch.mockResolvedValueOnce(Response.json({
+      ok: false, comparison: failed, exec: { ok: false, exitCode: 1 }
+    }, { status: mode === "dual-sync" ? 409 : 200 }));
+    await action("confirm");
+    expect(showModal).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const sheet = app.innerHTML.slice(app.innerHTML.indexOf("<dialog"));
+    expect(sheet).toContain("内/外网验收未通过 · 已自动回滚保护");
+    expect(sheet).toContain("公网解析");
+    expect(sheet).toContain("解析超时");
+    expect(sheet).toContain('class="badge error">未通过');
+    expect(sheet).not.toContain("已安全交付");
+    await action("copy-summary");
+    expect(writeText).toHaveBeenCalledWith(formatTuningComparisonMarkdown(failed, "zh"));
+    await action("full-comparison");
+    expect(app.innerHTML).toContain("内/外网验收未通过 · 已自动回滚保护");
+    expect(app.innerHTML).toContain("解析超时");
+  });
+
+  it.each([true, false])("keeps legacy reports readable without claiming delivery after execution failure (failed=%s)", async failed => {
+    const { app, action, fetch, comparison, writeText } = mountBundle(true, "vps-only");
+    await action("preview");
+    const legacy = {
+      ...comparison, connectivity: undefined, beforeIssues: undefined,
+      deliveryStatus: failed ? "verified-delivered" : undefined
+    };
+    fetch.mockResolvedValueOnce(Response.json({ ok: !failed, comparison: legacy }));
+    await action("confirm");
+    const warning = failed ? "优调执行异常" : "未提供交付状态";
+    const sheet = app.innerHTML.slice(app.innerHTML.indexOf("<dialog"));
+    expect(sheet).toContain(warning);
+    expect(sheet).toContain("报告中未列出优调前的问题");
+    expect(sheet).not.toMatch(/undefined|已安全交付|data-scope=/);
+    await action("copy-summary");
+    const markdown = writeText.mock.calls[0]![0];
+    expect(markdown).toContain(warning);
+    expect(markdown).toContain("优调前后指标对比");
+    expect(markdown).not.toMatch(/undefined|已安全交付/);
+  });
+
   it.each(["vps-only", "router-only", "dual-sync"] as const)("previews, confirms, compares and rolls back %s", async mode => {
     const { app, click, action, input, documentElement, fetch, comparison, dualBundle, showModal, writeText } = mountBundle(true, mode);
     expect(documentElement.lang).toBe("zh");
@@ -217,7 +338,7 @@ describe("bundled one-click workflow", () => {
     for (const path of Object.values(comparison.backups)) expect(sheet).toContain(path);
     expect(sheet.includes(memoryOnly)).toBe(false);
     await action("copy-summary");
-    expect(writeText).toHaveBeenCalledWith(comparison.summaryTextZh);
+    expect(writeText).toHaveBeenCalledWith(formatTuningComparisonMarkdown(comparison, "zh"));
     await action("rollback");
     expect(app.innerHTML).not.toContain("<dialog");
     const suffix = mode.split("-")[0];

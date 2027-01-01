@@ -1,5 +1,6 @@
 import {
-  formatPlanJson, formatPlanMarkdown, type ClientOs, type RouterProfileId, type TuningMode, type VpsProfileId
+  formatPlanJson, formatPlanMarkdown, formatTuningComparisonMarkdown,
+  type ClientOs, type RouterProfileId, type TuningMode, type VpsProfileId
 } from "@vps-smooth/core";
 import { auditResults, findingResults } from "./audit.js";
 import { artifact, highlight, viewer } from "./config.js";
@@ -11,7 +12,7 @@ import {
   chooseRank, createState, currentPlan, loadReports, runLocal, selectNode, selectPreset,
   setProfile, simulate, type AuthMode, type Device, type Operation, type Tab, type TuningAction, type View
 } from "./state.js";
-import { translate } from "./ui.js";
+import { deliveryWarning, translate } from "./ui.js";
 
 export { WEB_VERSION } from "./render.js";
 
@@ -73,11 +74,12 @@ function mount(root: HTMLElement) {
   function closeDialog() {
     s.preview = undefined;
     s.showResult = false;
+    s.showHelp = false;
     draw(opener);
   }
 
   root.addEventListener("keydown", event => {
-    if (event.key === "Escape" && (s.preview || s.showResult)) {
+    if (event.key === "Escape" && (s.preview || s.showResult || s.showHelp)) {
       event.preventDefault();
       closeDialog();
     }
@@ -94,7 +96,7 @@ function mount(root: HTMLElement) {
   async function importFile(file: File, destination: string) {
     try {
       const reports = readReports(JSON.parse((await file.text()).replace(/^\uFEFF/, "")));
-      if (s.busy || s.preview || s.showResult) return;
+      if (s.busy || s.preview || s.showResult || s.showHelp) return;
       if (destination === "before" || destination === "after") s[destination] = reports[0]!;
       else {
         clearPasswords();
@@ -187,6 +189,10 @@ function mount(root: HTMLElement) {
       s.draft = undefined;
     }
     switch (action) {
+      case "help":
+        opener = '[data-action="help"]';
+        s.showHelp = true;
+        break;
       case "theme": s.theme = s.theme === "light" ? "dark" : "light"; break;
       case "locale": s.locale = s.locale === "zh" ? "en" : "zh"; break;
       case "reset": clearPasswords(); selectPreset(s, s.preset || createState().preset); break;
@@ -214,15 +220,20 @@ function mount(root: HTMLElement) {
         draw('[data-view="diff"]');
         window.scrollTo(0, 0);
         return;
-      case "copy-summary":
+      case "copy-summary": case "export-report": {
         if (!s.result) return;
+        let markdown = formatTuningComparisonMarkdown(s.result, s.locale);
+        const warning = deliveryWarning(s.result, translate(s.locale));
+        if (warning) markdown = markdown.replace(/^> \*\*.*\*\*$/m, `> **${warning}**`);
+        if (action === "export-report") return download("vps-smooth-report.md", markdown);
         try {
-          await navigator.clipboard.writeText(translate(s.locale)(s.result.summaryTextZh, s.result.summaryText));
-          notify("已复制对比摘要", "Summary copied");
+          await navigator.clipboard.writeText(markdown);
+          notify("已复制完整报告", "Full report copied");
         } catch {
           notify("无法访问剪贴板。", "Clipboard unavailable.");
         }
         return;
+      }
       case "probe": case "probe-many": case "inspect": return execute(action);
       case "markdown": return download("plan.md", formatPlanMarkdown(currentPlan(s), s.locale));
       case "json": return download("plan.json", formatPlanJson(currentPlan(s)));

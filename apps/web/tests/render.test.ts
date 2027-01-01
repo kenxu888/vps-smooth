@@ -9,6 +9,7 @@ import { artifact, highlight } from "../src/config.js";
 import { modeText, render } from "../src/render.js";
 import { fileTabs, simulateTuning, tuningPlan } from "../src/plans.js";
 import { runTuning } from "../src/tuning.js";
+import { escape } from "../src/ui.js";
 import { parseBootstrap, readReports } from "../src/reports.js";
 import {
   active, chooseRank, comparison, createState, currentPlan, difference, files, loadReports,
@@ -302,6 +303,18 @@ function connected(mode: TuningMode) {
 }
 
 describe("mode-aware workbench", () => {
+  it.each(["zh", "en"] as const)("labels both local agent buttons and explains key reuse in %s", locale => {
+    const s = connected("dual-sync");
+    s.locale = locale;
+    const buttons = render(s).match(/<button[^>]*data-auth="agent"[^>]*>[^<]*<\/button>/g)!;
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toContain(locale === "zh" ? ">本机免密</button>" : ">SSH Agent</button>");
+      expect(button).toMatch(/title="[^"]*ssh-agent[^"]*~\/\.ssh[^"]*"/);
+      expect(button).toContain(locale === "zh" ? "无需输入密码" : "without entering a password");
+    }
+  });
+
   it.each([
     [["en-GB", "zh-Hant"], "en-US", "zh"],
     [["en-US"], "ZH-cn", "zh"],
@@ -372,10 +385,18 @@ describe("mode-aware workbench", () => {
     vi.stubGlobal("fetch", vi.fn());
     const s = createState();
     s.mode = mode;
+    s.showHelp = true;
     const original = structuredClone(ROUTER_PRESETS);
     simulateTuning(s);
     expect(fetch).not.toHaveBeenCalled();
     expect(s.result!.mode).toBe(mode);
+    expect(s.showHelp).toBe(false);
+    expect(s.result!.deliveryStatus).toBe("offline-demo");
+    expect(s.result!.connectivity?.allPassed).toBe(true);
+    const checks = s.result!.connectivity!.checks;
+    expect(checks.some(check => check.id === "vps-gateway")).toBe(mode !== "router-only");
+    expect(checks.some(check => check.id === "router-ssh")).toBe(mode !== "vps-only");
+    expect(checks.map(check => check.latencyMs)).toEqual(expect.arrayContaining([1.2, 14, 42]));
     expect(s.result!.scoreDelta).toBeGreaterThan(0);
     expect(s.result!.resolvedFindings.length).toBeGreaterThan(0);
     const html = render(s);
@@ -388,7 +409,91 @@ describe("mode-aware workbench", () => {
   });
 });
 
+describe("tuning comparison details", () => {
+  it.each(["zh", "en"] as const)("shows every scoped check and original issue in both %s views", locale => {
+    const zh = locale === "zh";
+    const s = createState(undefined, locale);
+    s.mode = "dual-sync";
+    simulateTuning(s);
+    const report = s.result!;
+    const issues = report.beforeIssues;
+    expect(new Set(issues.map(i => i.status))).toEqual(new Set(["resolved", "remaining"]));
+    expect(new Set(issues.map(i => i.source))).toEqual(new Set(["vps", "router"]));
+    issues[0]!.finding.severity = "error";
+    for (const modal of [true, false]) {
+      s.showResult = modal;
+      s.view = modal ? "probe" : "diff";
+      const page = render(s);
+      const html = modal ? page.slice(page.indexOf("<dialog")) : page;
+      const banner = zh ? "离线演练 · 内/外网双检验收示例" : "Offline demo · Verification preview";
+      expect(html).toContain(banner);
+      expect(html.indexOf(banner)).toBeLessThan(html.indexOf('class="scoreHero"'));
+      for (const scope of ["intranet", "internet"] as const) {
+        const card = html.split(`data-scope="${scope}">`)[1]!.split("</section>")[0]!;
+        const checks = report.connectivity!.checks.filter(check => check.scope === scope);
+        expect(card.match(/<li>/g)).toHaveLength(checks.length);
+        expect(card).toContain(zh ? "通过" : "Passed");
+        for (const check of checks) {
+          expect(card).toContain(zh ? check.labelZh : check.label);
+          expect(card).toContain(zh ? check.detailZh : check.detail);
+          expect(card).toContain(`${check.latencyMs} ms`);
+        }
+      }
+      const section = html.split('<section class="beforeIssues">')[1]!.split("</section>")[0]!;
+      expect(section).toContain(zh ? "优调前发现的问题" : "Issues detected before tuning");
+      const rows = section.match(/<li>[\s\S]*?<\/li>/g)!;
+      expect(rows).toHaveLength(issues.length);
+      const levels = zh ? { error: "严重", warning: "警告", info: "提示" } : { error: "Error", warning: "Warning", info: "Info" };
+      issues.forEach(({ source, finding, status }, index) => {
+        const row = rows[index]!;
+        expect(row).toContain(source === "vps" ? "VPS" : zh ? "旁软路由" : "Router");
+        expect(row).toContain(`class="badge ${finding.severity}">${levels[finding.severity]}`);
+        expect(row).toContain(finding.ruleId);
+        expect(row).toContain(escape(zh ? finding.titleZh : finding.title));
+        expect(row).toContain(escape(zh ? finding.messageZh : finding.message));
+        expect(row).toContain(status === "resolved" ? `class="badge good">${zh ? "已修复" : "Resolved"}` :
+          `class="badge warning">${zh ? "仍需关注" : "Remaining"}`);
+      });
+      expect(html).not.toMatch(/\sstyle=|<script|undefined|NaN/);
+    }
+  });
+
+  it("shows rollback failure and escapes localized check and issue text, including fallback details", () => {
+    const s = createState();
+    simulateTuning(s);
+    const report = s.result!;
+    report.deliveryStatus = "rollback-failed";
+    const verification = report.connectivity!;
+    verification.intranetPassed = false;
+    Object.assign(verification.checks[0]!, { passed: false, labelZh: "<gateway>", detailZh: undefined, detail: "A & B" });
+    report.beforeIssues[0]!.finding.messageZh = "<message>";
+    const html = render(s);
+    expect(html).toContain("内/外网验收未通过 · 自动回滚失败（请检查备份）");
+    expect(html).toContain('class="badge error">未通过');
+    expect(html).toContain("&lt;gateway&gt;");
+    expect(html).toContain("A &amp; B");
+    expect(html).toContain("&lt;message&gt;");
+    expect(html).not.toMatch(/<gateway>|<message>/);
+  });
+});
+
 describe("local tuning contracts", () => {
+  it("rejects failed confirmations without reports and never accepts failed previews as comparisons", async () => {
+    const s = connected("vps-only");
+    const mock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: false, comparison: {}, bundle: { safety: { passed: true }, applyScript: "preview" } }))
+      .mockResolvedValueOnce(Response.json({ ok: false }));
+    vi.stubGlobal("fetch", mock);
+    s.showHelp = true;
+    await expect(runTuning(s, "preview", {})).rejects.toThrow();
+    expect(s.showHelp).toBe(false);
+    expect(s.preview).toBeUndefined();
+    s.preview = { scripts: [] };
+    await expect(runTuning(s, "confirm", {})).rejects.toThrow();
+    expect(s.showResult).toBe(false);
+    expect(s.busy).toBeUndefined();
+  });
+
   it("undoes only the successful write after a partial dual failure", async () => {
     const s = connected("dual-sync");
     const mock = vi.fn()

@@ -6,7 +6,9 @@ import { activeClass, button, escape, field, finding, heading, icon, selected, t
 function connectionCard(s: State, device: Device, t: T) {
   const vps = device === "vps";
   const conn = vps ? s : s.router;
-  const auth = { agent: "SSH Agent", key: t("私钥文件", "Key file"), password: t("密码", "Password") };
+  const auth = { agent: t("本机免密", "SSH Agent"), key: t("私钥文件", "Key file"), password: t("密码", "Password") };
+  const agentHint = t("复用本机 ssh-agent 或 ~/.ssh 中的密钥，无需输入密码。",
+    "Reuse keys from your local ssh-agent or ~/.ssh without entering a password.");
   return `<article class="connection stack" data-device="${device}">
     <h3 class="row">${icon(vps ? "server" : "network")}${vps ? "VPS" : t("旁路由 / 软路由", "Router")}
       <small>${vps ? "SSH" : "OpenWrt · ImmortalWrt · Linux"}</small></h3>
@@ -18,7 +20,8 @@ function connectionCard(s: State, device: Device, t: T) {
     <div class="auth">
       <div class="segments row" role="group" aria-label="${t("认证方式", "Authentication")}">
         ${Object.entries(auth).map(([key, label]) =>
-          `<button type="button" data-auth="${key}" aria-pressed="${conn.authMode === key}" class="${activeClass(conn.authMode === key)}">${label}</button>`).join("")}
+          `<button type="button" data-auth="${key}" aria-pressed="${conn.authMode === key}"
+            class="${activeClass(conn.authMode === key)}"${key === "agent" ? ` title="${agentHint}"` : ""}>${label}</button>`).join("")}
       </div>
       ${conn.authMode === "key" ? field("keyPath", t("本机私钥路径", "Local key path"), conn.keyPath) :
         conn.authMode === "password" ? `<label class="field">${auth.password}
