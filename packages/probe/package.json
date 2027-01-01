@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/probe",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Zero-dependency pre-SSH TCP latency/jitter/loss, dual-stack IPv4/IPv6, SSH banner, PMTU, and optional read-only SSH inspection engine",
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@vps-smooth/core": "0.1.0"
+    "@vps-smooth/core": "1.0.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

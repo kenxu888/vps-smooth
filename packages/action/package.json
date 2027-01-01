@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/action",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "GitHub Action for auditing VPS Smooth probe reports, SSH configs, and sysctl tuning plans",
   "license": "MIT",
   "type": "module",
@@ -13,8 +13,8 @@
     }
   },
   "dependencies": {
-    "@vps-smooth/core": "0.1.0",
-    "@vps-smooth/generator": "0.1.0"
+    "@vps-smooth/core": "1.0.0",
+    "@vps-smooth/generator": "1.0.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/generator",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Zero-dependency tailored ~/.ssh/config generator and idempotent, lockout-safe, rollbackable OCI/Linux server optimization script generator",
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@vps-smooth/core": "0.1.0"
+    "@vps-smooth/core": "1.0.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
