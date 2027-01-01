@@ -1,13 +1,14 @@
 <div align="center">
 
-# VPS Smooth
+# VPS Smooth v1.0.0
 
-**零运行时依赖的甲骨文 OCI & Linux VPS 连前网络实测、自适应 BDP/BBR/MTU 调优、定制 SSH 配置与防锁死可回滚优化工作台**
+**零运行时依赖的 Xshell 式直连实测、甲骨文 OCI / Linux VPS + OpenWrt / ImmortalWrt 旁软路由双向一键优调、防锁死可回滚与优调前后对比工作台**
 
+[![Version](https://img.shields.io/badge/Version-v1.0.0-2563eb.svg)](https://github.com/kenxu888/vps-smooth/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/Runtime%20Dependencies-0-10b981.svg)](#架构设计与本地测试)
-[![Audit Rules](https://img.shields.io/badge/Audit%20Rules-18%20%C2%B7%20OCI%20Safe-6366f1.svg)](#18-条内置预检与安全审计规则)
-[![Tests](https://img.shields.io/badge/Tests-440%20passed-2563eb.svg)](#架构设计与本地测试)
+[![Audit Rules](https://img.shields.io/badge/Audit%20Rules-26%20%C2%B7%20VPS%20%2B%20Router-6366f1.svg)](#26-条内置预检与双端审计规则)
+[![Tests](https://img.shields.io/badge/Tests-600%20passed-2563eb.svg)](#架构设计与本地测试)
 [![Online Workbench](https://img.shields.io/badge/Live%20Workbench-GitHub%20Pages-4f46e5.svg)](https://kenxu888.github.io/vps-smooth/)
 
 简体中文 · [English](./README.en.md) · [在线工作台](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux 下载包](https://github.com/kenxu888/vps-smooth/releases/latest) · [社区交流 · LINUX DO](https://linux.do/)
@@ -16,55 +17,65 @@
 
 ---
 
-**为什么需要 VPS Smooth？**
+**为什么需要 VPS Smooth v1.0.0？**
 
-网上绝大多数 VPS 优化脚本都是“先登录 SSH 再盲跑一份千篇一律的黑盒脚本”——容易把甲骨文 **AMD 1C1G Micro** 的套接字缓冲区拉爆导致 OOM、忽略国内宽带 PPPoE / 旁路由导致的 **PMTU 黑洞（SSH 连上了但敲命令卡死）**、甚至用粗暴的 `iptables -F` 把自己锁在门外。
+传统 VPS 优化脚本往往需要“先盲连 SSH 再跑黑盒命令”，既容易把甲骨文 **AMD 1C1G Micro** 的套接字缓冲区拉爆导致 OOM、忽略国内宽带 PPPoE / 旁路由导致的 **PMTU 黑洞与 `rp_filter` 非对称丢包**、甚至用 `iptables -F` 把自己锁在门外；而且只调 VPS 单边，家庭旁路由 / OpenWrt 软路由没同步，SSH 和长连接依然卡顿断流。
 
-**VPS Smooth** 把顺序倒过来：**在接入 SSH 之前，先从你自己的本地网络实测到目标 VPS 的真实链路质量**（多轮 TCP 握手 RTT / 抖动 / 丢包、IPv4 vs IPv6 双栈横评、SSH Banner 握手耗时、跨平台路径 MTU 探测），再结合目标机型内存与带宽用 $BDP = \text{Bandwidth} \times \text{RTT}$ 精确计算优化参数，输出**定制 `~/.ssh/config`** 以及**幂等、带备份、绝不 `iptables -F`、附一键回滚脚本（`rollback.sh`）**的服务端优化套件；并支持按需调用本机 `ssh` 做只读远端校准（绝不接触明文私钥）。
+**VPS Smooth v1.0.0** 把全链路打通为一个**安全、直观、可回滚的闭环**：
+- **Xshell 式零依赖直连**：直接填 `IP / 端口 / 用户名` + `SSH Agent / 私钥文件 / 密码`（密码仅驻留内存，借助 OpenSSH `SSH_ASKPASS_REQUIRE=force` 临时传递，绝不写磁盘、不进 `localStorage`、不落日志）。
+- **三模式一键实测与一键优调**：支持 **仅调 VPS**、**仅调旁路由 / 软路由（OpenWrt / ImmortalWrt / Linux 网关）**、以及 **VPS + 旁软路由双向联动优调**（自动对齐双端 MTU/MSS、BBR/fq/fq_codel 与三方 KeepAlive/conntrack 超时）。
+- **优调前后自动弹窗对比**：每次一键优调完成后自动弹出**优调前后对比对话框**，直观展示总分/等级跃升、P50/P95 延迟、抖动、丢包、MTU、BBR、Swap、`mtu_fix`、`rp_filter`、`conntrack`、`qdisc` 变化及备份路径，不满意可当场点击**一键远程回滚**。
+- **默认语言自动跟随系统**：CLI 与网页界面启动时自动识别操作系统 / 浏览器语言（中文系统默认进入简体中文，英文系统默认英文），同时保留右上角 `中 / EN` 一键切换。
 
 > [!TIP]
 > **双模架构 · 隐私零上传**：
-> - **本地 CLI / 下载包模式**：绑定 `127.0.0.1` 回环，带严格 `Origin` 校验，可在液态玻璃界面直接实测你的真实 VPS IP。
-> - **GitHub Pages 纯静态模式**：严格 CSP `connect-src 'none'`，零外链零上传，内置 4 套甲骨文经典场景预设、交互式链路参数模拟器与导入 CLI `probe.json` 可视化。
+> - **本地 CLI / 下载包模式**：仅绑定 `127.0.0.1` 回环并带 `Host` / `Origin` 校验，可在液态玻璃工作台直接实测真实 VPS 与旁软路由，执行**预览并一键优调**、**一键写入/撤销本机 `~/.ssh/config`** 及**一键远程回滚**。
+> - **GitHub Pages 纯静态模式**：严格 CSP `connect-src 'none'`，零外链零上传，内置 **演练一键优调对比** 弹窗体验、4 套甲骨文经典场景预设与 CLI `probe.json` 导入分析。
 
 ---
 
 ## 界面预览（iOS 27 立体液态玻璃棱镜 · 浅色珠光 / 深色蓝宝石）
 
-### 1. 浅色珠光 · 链路体检（本地实时探针 + 3D 评分环 + RTT 采样波形与 IPv4/IPv6 双栈对比）
-![VPS Smooth 浅色珠光链路体检](docs/assets/screenshot-probe-light.png)
+### 1. 浅色珠光 · 链路体检（Xshell 式直连面板 + 三模式切换 + 一键实测/优调/回滚 + 3D 评分环）
+![VPS Smooth v1.0.0 链路体检](docs/assets/screenshot-probe-light.png)
 
-### 2. 浅色珠光 · 甲骨文服务端优化（6 机型 `3×2` Bento 栅格 + 防锁死绿标 + `apply.sh` / `rollback.sh` / `sysctl` / 审计清单）
-![VPS Smooth 甲骨文服务端优化](docs/assets/screenshot-server-light.png)
+### 2. 浅色珠光 · VPS + 旁软路由双向优调（双端 Xshell 面板 + OpenWrt/ImmortalWrt/Linux 网关 + 6 机型预设）
+![VPS Smooth v1.0.0 双端优调](docs/assets/screenshot-dual-light.png)
 
-### 3. 浅色珠光 · 客户端 SSH 丝滑配置（Windows / macOS / Linux 差异自动适配 + 参数依据卡片）
-![VPS Smooth SSH 丝滑配置](docs/assets/screenshot-ssh-light.png)
+### 3. 浅色珠光 · 优调前后对比对话框（总分/等级变化 + 12 项双端核心指标对比 + 备份路径 + 一键回滚）
+![VPS Smooth v1.0.0 优调前后对比对话框](docs/assets/screenshot-modal-light.png)
 
-### 4. 深色蓝宝石 · 多节点并发横评（首尔 / 东京 / 凤凰城延迟条形图 + Rank #1 一键选用优化）
-![VPS Smooth 深色蓝宝石多节点横评](docs/assets/screenshot-compare-dark.png)
+### 4. 浅色珠光 · 双端协同对齐与防锁死产物包（MTU/MSS · BBR/AQM · 三方保活 + 6 份可审计可回滚脚本）
+![VPS Smooth v1.0.0 双端协同对齐与脚本](docs/assets/screenshot-server-light.png)
+
+### 5. 深色蓝宝石 · 多节点并发横评（首尔 / 东京 / 凤凰城 P50 & P95 延迟对比 + Rank #1 一键选用）
+![VPS Smooth v1.0.0 深色蓝宝石多节点横评](docs/assets/screenshot-compare-dark.png)
 
 ---
 
-## 4 阶段完整闭环能力
+## 核心能力与防锁死保障
 
-1. **Pre-SSH 本地网络实测（无需登录 VPS）**
+1. **Pre-SSH 本地网络实测（无需先登录）**
    - 纯 Node 多轮 TCP 握手采样（`Min / P50 / P95 / Max`、RFC 风格抖动 Jitter、丢包/超时率）。
-   - **IPv4 vs IPv6 双栈对比**：自动选出延迟更低、更稳的协议栈。
-   - **SSH Banner 预认证握手探测**：不发送凭据即测出 TCP 建连与 `SSH-2.0` 响应耗时差，揪出远端反向 DNS 拖慢登录的问题。
-   - **跨平台 Path MTU 二分探测**：兼容 Windows / Linux / macOS 的不分片探测，遇到甲骨文安全列表屏蔽 ICMP 时优雅降级为 `icmp-blocked` 不误报。
-2. **客户端 `~/.ssh/config` 零入侵丝滑优化**
-   - 根据实测抖动动态调整 `ServerAliveInterval` / `ServerAliveCountMax` 防 NAT 断连；默认 `IPQoS cs0` 防运营商限速；按双栈结果写 `AddressFamily`；智能区分 **Windows OpenSSH（自动禁用不兼容的 `ControlMaster` 并提示）** 与 **macOS / Linux（开启 `ControlMaster auto` 复用秒连）**。
-3. **甲骨文 OCI 深度专属服务端优化（可审计 · 可回滚 · 零锁死）**
-   - **内存安全 BDP 封顶**：1 GB 机型（如 OCI AMD Micro）强制将 `rmem_max` / `wmem_max` 限制在 `<= 8 MiB` 防止 OOM；12~24 GB ARM A1 自动释放至 `32~64 MiB`。
-   - **AMD 1C1G 救命优化**：自动配置 `zram` 建议、`2 GiB` 受管交换文件（带 `# vps-smooth-managed` 标记，回滚时只清理自建文件）与 `journald` `128M` 日志上限（防 47 GB 引导卷撑爆）。
-   - **绝不锁死 SSH**：所有生成脚本经 `validateGeneratedBundle()` 程序化校验——**严禁任何 `iptables -F` / `--flush`**，修改 `sshd` 前必查 `authorized_keys` 且先跑 `sshd -t` 验证，全程备份到 `/var/backups/vps-smooth/` 并生成配套 `rollback.sh`。
-4. **可选只读 SSH 远端校准（`inspect`）**
-   - 仅调用本机系统 `ssh`（`BatchMode=yes`，复用你的 `~/.ssh` 或 `ssh-agent`，绝不读写私钥），执行只读探查获取真实 CPU 架构、内存、内核/BBR、Swap、磁盘与防火墙规则，二次校准出贴合该机的最终方案。
+   - **IPv4 vs IPv6 双栈对比**：自动识别低延迟协议栈并写入建议 `AddressFamily`。
+   - **SSH Banner 预认证握手探测**：不发凭据即测出建连与 `SSH-2.0` 响应耗时差，揪出远端反向 DNS 拖慢登录。
+   - **跨平台 Path MTU 二分探测**：兼容 Windows / Linux / macOS 不分片探测，遇甲骨文屏蔽 ICMP 优雅降级不误报。
+2. **Xshell 式三模式一键优调（先 Dry-Run 预览，确认再执行）**
+   - **仅调 VPS**：支持甲骨文 OCI AMD 1C1G / ARM A1 2C12G / 4C24G 与通用 1G/4G/8G+ 机型，按 $BDP = \text{Bandwidth} \times \text{RTT}$ 精确封顶 TCP 缓冲（1 GB 机型强制 `<= 8 MiB` 防 OOM），自动补齐受管 Swap 与 `journald` 128M 上限。
+   - **仅调旁路由 / 软路由**：原生适配 **OpenWrt / ImmortalWrt**（Dropbear SSH + BusyBox `ash` 纯 POSIX `sh` + `uci` 配置 + `fw4/nftables` / `fw3` 自动兼容）与通用 **Linux 网关**，一键修复旁路由 `rp_filter` 非对称丢包、开启 `mtu_fix` MSS 钳制、扩容 `nf_conntrack_max` / `tcp_timeout_established` 与 `fq_codel` AQM。
+   - **VPS + 旁软路由双向联动优调**：自动完成 **MTU/MSS 双端对齐**、**BBR + `fq` / `fq_codel` 拥塞与队列协同**、以及 **SSH `ServerAliveInterval` × VPS `tcp_keepalive_time` × 路由 `conntrack` 三方保活对齐**。
+3. **本机 `~/.ssh/config` 受管一键写入与撤销**
+   - 带 `# BEGIN VPS-SMOOTH MANAGED` 标记块与时间戳备份，智能区分 Windows OpenSSH（禁用不兼容的 `ControlMaster`）与 macOS/Linux（开启连接复用秒连），随时可一键**撤销写入**还原。
+4. **程序化防锁死校验 + 自动前后对比弹窗 + 一键远程回滚**
+   - VPS 脚本严禁 `iptables -F` / `--flush`，修改 `sshd` 前必检 `authorized_keys` 并执行 `sshd -t`，完整备份至 `/var/backups/vps-smooth/<ts>/` 并配 `rollback.sh`。
+   - 路由脚本严禁触碰 `network.lan.ipaddr` / `dropbear` 端口 / `passwd` / 防火墙清空，自动备份 `/etc/config/firewall`、`/etc/config/network`、`/etc/sysctl.conf` 至 `/etc/vps-smooth-backup/<ts>/` 并配 `router-rollback.sh`。
+   - 优调完成后自动复测实测/远端指标并弹出**优调前后对比对话框**，支持一键复制摘要或一键远程回滚。
 
 ---
 
-## 内置 6 大机型预设（含甲骨文 OCI 专属）
+## 内置机型预设（6 大 VPS + 3 大旁软路由）
 
+### VPS 规格预设
 | Profile ID | 机型 | 架构 | 规格 | TCP 缓冲安全上限 | 专属优化重点 |
 |---|---|---|---|---|---|
 | `oci-amd-micro` | **OCI AMD 1C1G Micro** | `amd64` | 1 vCPU · 1 GB · 47 GB | **8 MiB** | 防 OOM 封顶 + zram/Swap + 128M 日志限额 + Ubuntu iptables 防锁死 |
@@ -74,11 +85,18 @@
 | `generic-4g` | 通用 4G Linux VPS | `auto` | 2 vCPU · 4 GB | **16 MiB** | BBR + fq + 平衡连接队列 |
 | `generic-8g-plus` | 通用 8G+ Linux VPS | `auto` | 4+ vCPU · 8 GB+ | **32 MiB** | 高吞吐 BDP 窗口 + 高并发队列 |
 
+### 旁路由 / 软路由预设
+| Router Profile | 适用设备 | 默认角色 | Conntrack 建议上限 | 专属优化重点 |
+|---|---|---|---|---|
+| `openwrt-arm-side` | **OpenWrt / ImmortalWrt ARM 旁路由**（N1 / R2S / R4S / R5S 等） | 旁路由 | `65536` | `rp_filter=0` 防非对称丢包 + `mtu_fix=1` + `fq_codel` + `conntrack` 扩容 |
+| `openwrt-x86-main` | **OpenWrt / ImmortalWrt x86 软路由**（J4125 / N100 等） | 主路由 | `131072` | PPPoE MSS 钳制 + BBR/fq_codel（按内核可用自动探测）+ 大连接表 |
+| `linux-gateway` | **Linux 网关 / 旁路由**（Debian / Ubuntu / Armbian） | 旁路由 / 网关 | `65536` | sysctl 转发优化 + `nf_conntrack` 长连接超时对齐 + `fq_codel` |
+
 ---
 
 ## 下载开箱即用运行包（Win / macOS / Linux）
 
-前往 [GitHub Releases](https://github.com/kenxu888/vps-smooth/releases/latest) 下载对应系统的压缩包（附 `SHA256SUMS.txt`），解压后双击启动脚本即可在浏览器打开**支持真实本地测网的液态玻璃工作台**：
+前往 [GitHub Releases](https://github.com/kenxu888/vps-smooth/releases/latest) 下载对应系统的压缩包（附 `SHA256SUMS.txt`），解压后双击启动脚本即可在浏览器打开**自动匹配系统语言、支持本地实测与一键优调的液态玻璃工作台**：
 
 | 系统 / 架构 | 下载包 | 是否需预装 Node.js | 启动工作台 |
 |---|---|---|---|
@@ -100,42 +118,46 @@ git clone https://github.com/kenxu888/vps-smooth.git
 cd vps-smooth
 npm ci && npm run build
 
-# 1. 启动本地回环液态玻璃工作台（支持在网页里直接实时测网）
-node packages/cli/dist/bin.js ui --lang zh
+# 1. 启动本地回环液态玻璃工作台（自动跟随系统语言，支持 Xshell 式直连与一键优调）
+node packages/cli/dist/bin.js ui
 
 # 2. 连前实测单台甲骨文 VPS（延迟/抖动/丢包/双栈/SSH Banner/PMTU）
-node packages/cli/dist/bin.js probe 198.51.100.10 --port 22 --count 8 --pmtu --profile oci-amd-micro --lang zh
+node packages/cli/dist/bin.js probe 198.51.100.10 --port 22 --count 8 --pmtu --profile oci-amd-micro
 
-# 3. 多台龟壳一键并发横评
-node packages/cli/dist/bin.js compare seoul=198.51.100.10:22 tokyo=198.51.100.20:22 --count 6 --lang zh
+# 3. 多台节点一键并发横评
+node packages/cli/dist/bin.js compare seoul=198.51.100.10:22 tokyo=198.51.100.20:22 --count 6
 
-# 4. 一次导出全套 5 份优化产物（ssh_config / 99-vps-smooth.conf / apply.sh / rollback.sh / audit-plan.md）
-node packages/cli/dist/bin.js plan 198.51.100.10 --profile oci-amd-micro --os windows --out-dir ./vps-smooth-out
+# 4. 一键受管写入本机 ~/.ssh/config（支持 --undo 随时还原）
+node packages/cli/dist/bin.js apply-ssh 198.51.100.10 --alias oci-tokyo --user ubuntu --identity ~/.ssh/oci.key
+node packages/cli/dist/bin.js apply-ssh --undo
 
-# 5. 可选：调用本机 ssh 只读校准远端系统状态（不触碰私钥明文）
-node packages/cli/dist/bin.js inspect ubuntu@198.51.100.10 --port 22 --lang zh
+# 5. 只读巡检 OpenWrt / ImmortalWrt 旁软路由（Dropbear/UCI 兼容）
+node packages/cli/dist/bin.js inspect-router root@192.168.1.1 --port 22 --identity ~/.ssh/router.key
 
-# 6. 静态审计已有的 sysctl / ssh_config / probe.json 并列出 18 条内置规则
-node packages/cli/dist/bin.js audit ./vps-smooth-out/99-vps-smooth.conf ./vps-smooth-out/ssh_config --profile oci-amd-micro
-node packages/cli/dist/bin.js rules --lang zh
+# 6. 三模式一键优调（默认 Dry-Run 预览，加 --yes 执行并打印前后对比；加 --rollback 一键回滚）
+node packages/cli/dist/bin.js tune --mode dual-sync --vps ubuntu@198.51.100.10 --router root@192.168.1.1 --vps-profile oci-amd-micro --router-profile openwrt-arm-side
+
+# 7. 查看 26 条内置预检与双端审计规则
+node packages/cli/dist/bin.js rules
 ```
 
 ---
 
-## 18 条内置预检与安全审计规则
+## 26 条内置预检与双端审计规则
 
 - **网络与链路 (`VS-NET-001` ~ `005`)**：高延迟预警、高抖动检测、丢包/超时、SSH 端口不可达、IPv4/IPv6 双栈不对称推荐。
 - **路径 MTU (`VS-MTU-001` ~ `002`)**：PPPoE/隧道/严重黑洞 MTU 风险、ICMP 屏蔽时防御性 `tcp_mtu_probing` 提示。
 - **SSH 体验 (`VS-SSH-001` ~ `003`)**：SSH Banner 慢握手（提示 `UseDNS no`）、Windows `ControlMaster` 兼容提醒、不稳定 NAT 缺少 `ServerAliveInterval`。
-- **甲骨文 OCI 与系统 (`VS-OCI-001` ~ `005`)**：1 GB 小内存 OOM 缓冲风险、缺少 Swap、OCI Ubuntu `iptables` 锁机风险（含静态拦截 `iptables -F`）、BBR 未启用、47 GB 引导盘日志/空间预警。
+- **甲骨文 OCI 与系统 (`VS-OCI-001` ~ `005`)**：1 GB 小内存 OOM 缓冲风险、缺少 Swap、OCI Ubuntu `iptables` 锁机风险（静态拦截 `iptables -F`）、BBR 未启用、47 GB 引导盘日志/空间预警。
 - **安全与加固 (`VS-SEC-001` ~ `003`)**：SSH 密码认证开启、Root 密码登录允许、受限 MTU 下未开 `tcp_mtu_probing`。
+- **旁路由 / 软路由与双端协同 (`VS-RTR-001` ~ `008`)**：OpenWrt `mtu_fix` 未开启、旁路由 `rp_filter` 非对称路由丢包、`nf_conntrack` 使用率过高、NAT 已建立 TCP 超时过短、默认队列 `pfifo_fast` 缓冲膨胀、VPS 与路由器双端 MTU/MSS 未对齐、OpenWrt 路由防火墙/LAN 锁死静态拦截、双端拥塞控制与队列协同建议。
 
 ---
 
 ## GitHub Action 集成
 
 ```yaml
-- uses: kenxu888/vps-smooth@v0.1.0
+- uses: kenxu888/vps-smooth@v1.0.0
   with:
     profile: oci-amd-micro
     client-os: linux
@@ -149,20 +171,20 @@ node packages/cli/dist/bin.js rules --lang zh
 
 ```text
 vps-smooth/
-├── packages/core/       # 零依赖纯 TS：链路评分、BDP/sysctl 算法、6 机型预设、18 审计规则与格式化（0 node:*）
-├── packages/probe/      # 零依赖 Node 探针：TCP 采样、IPv4/v6 双栈、SSH Banner、跨平台 PMTU 与只读 SSH 采集
-├── packages/generator/  # 零依赖生成器：~/.ssh/config、99-vps-smooth.conf、apply.sh、rollback.sh 与安全校验（0 node:*）
-├── packages/cli/        # 零依赖 8 命令 CLI + 127.0.0.1 回环实时探针工作台服务
-├── packages/action/     # GitHub Action 与确定性单文件 action.cjs
-├── apps/web/            # iOS 27 立体液态玻璃双模工作台（5 视图、浅/深双主题、SVG 实时图表）
+├── packages/core/       # 零依赖纯 TS：链路/路由/双端评分、BDP/sysctl 算法、6 VPS + 3 路由预设、26 规则与前后对比模型（0 node:*）
+├── packages/probe/      # 零依赖 Node 探针：TCP/双栈/Banner/PMTU、Xshell 式 Key/密码临时 ASKPASS SSH、OpenWrt 巡检与受管 ~/.ssh/config 写入
+├── packages/generator/  # 零依赖生成器：ssh_config、99-vps-smooth.conf、apply/rollback.sh、POSIX sh 路由 apply/rollback 脚本与防锁死校验（0 node:*）
+├── packages/cli/        # 零依赖 11 命令 CLI（含 apply-ssh / inspect-router / tune）+ 127.0.0.1 回环工作台服务 + 系统语言自动同步
+├── packages/action/     # GitHub Action（含路由脚本防锁死静态审计）与确定性单文件 action.cjs
+├── apps/web/            # iOS 27 立体液态玻璃双模工作台（自动跟随系统语言、三模式直连、Dry-Run 确认与优调前后对比弹窗）
 └── scripts/             # 纯 Node ZIP/tar.gz、单文件打包器与 Node 26 四端 SEA 发行流水线
 ```
 
 ```bash
 npm run build         # 编译 6 个 workspace、静态工作台与 action.cjs
 npm run typecheck     # 全量严格 TypeScript 检查
-npm test              # 418 项单元测试（含真实 Bash 应用/回滚测试与本地回环探针测试）
-npm run test:release  # 22 项打包/SEA/归档测试（总计 440 / 440 通过）
+npm test              # 578 项单元与集成测试（含真实 Bash VPS + POSIX sh 路由应用/回滚测试与本地回环测试）
+npm run test:release  # 22 项打包/SEA/归档测试（总计 600 / 600 通过）
 npm run check:bundle  # 校验 packages/action/dist/action.cjs 确定性一致
 ```
 
