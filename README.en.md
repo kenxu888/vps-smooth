@@ -43,7 +43,7 @@ Measured after dual-sync tuning on **Oracle Cloud San Jose (SJC) ARM A1 4C+24G +
 
 ---
 
-## Visual Preview (iOS 27 Volumetric Liquid Glass · Light Pearlescent & Dark Sapphire)
+## Visual Preview (Volumetric Liquid Glass · Light Pearlescent & Dark Sapphire)
 
 ### 1. Light Pearlescent · Link Audit & Direct Connection (Connect Login + Private Key Guide & Native Browse Picker + 3D Score Ring)
 ![VPS Smooth v1.0.0 Link Audit](docs/assets/screenshot-probe-light.png)

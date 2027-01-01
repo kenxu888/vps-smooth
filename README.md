@@ -48,7 +48,7 @@
 
 ---
 
-## 界面预览（iOS 27 立体液态玻璃棱镜 · 浅色珠光 / 深色蓝宝石）
+## 界面预览（立体液态玻璃风格 · 浅色珠光 / 深色蓝宝石）
 
 ### 1. 浅色珠光 · 链路体检与 Xshell 直连面板（`连接登录` + 私钥指引 / 自动去引号 / 原生「浏览…」选文件 + 3D 评分环）
 ![VPS Smooth v1.0.0 链路体检](docs/assets/screenshot-probe-light.png)
@@ -196,7 +196,7 @@ vps-smooth/
 ├── packages/generator/  # 零依赖生成器：ssh_config、99-vps-smooth.conf、apply/rollback.sh、POSIX sh 路由 apply/rollback 脚本与防锁死校验（0 node:*）
 ├── packages/cli/        # 零依赖 11 命令 CLI（含 apply-ssh / inspect-router / tune）+ 127.0.0.1 回环工作台服务 + 系统语言自动同步
 ├── packages/action/     # GitHub Action（含路由脚本防锁死静态审计）与确定性单文件 action.cjs
-├── apps/web/            # iOS 27 立体液态玻璃双模工作台（自动跟随系统语言、三模式直连、Dry-Run 确认与优调前后对比弹窗）
+├── apps/web/            # 立体液态玻璃双模工作台（自动跟随系统语言、三模式直连、Dry-Run 确认与优调前后对比弹窗）
 └── scripts/             # 纯 Node ZIP/tar.gz、单文件打包器与 Node 26 四端 SEA 发行流水线
 ```
 
