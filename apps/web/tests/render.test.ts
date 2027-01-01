@@ -29,7 +29,7 @@ describe("workbench rendering", () => {
     expect(s.theme).toBe("light");
     expect(s.locale).toBe("zh");
     const html = render(s);
-    for (const text of ["v1.0.0", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
+    for (const text of ["v1.0.1", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
       "调优对比", "预设模拟", "导入 probe.json", "优选协议栈", "P50 / P95 延迟", "抖动 / 丢包",
       "有效 MTU / BDP", "延迟", "稳定性", "MTU", "OCI 适配", "SSH", "安全", "SSH Banner", "PMTU"]) {
       expect(html.includes(text), text).toBe(true);

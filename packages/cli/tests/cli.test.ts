@@ -32,7 +32,7 @@ const report = createSimulatedProbe({ host: "node.invalid", port: 2200, sampleCo
 
 describe("runCli", () => {
   it("reports version, usage errors and bilingual rules including router audits", async () => {
-    expect(await run(["--version"])).toEqual({ code: 0, out: "1.0.0\n", err: "" });
+    expect(await run(["--version"])).toEqual({ code: 0, out: "1.0.1\n", err: "" });
     expect((await run(["--help", "--lang", "zh"])).out).toContain("用法");
     expect((await run(["compare", "one"])).code).toBe(1);
     expect((await run(["rules", "--lang", "zh"])).out).toContain(RULE_CATALOG[0]!.titleZh);

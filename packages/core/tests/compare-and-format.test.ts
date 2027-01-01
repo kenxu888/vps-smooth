@@ -15,7 +15,7 @@ function node(name: string, params: SimulatedProbeParams = {}) {
 
 describe("offline simulator", () => {
   it("provides four scenarios with reproducible documentation-only probes", () => {
-    expect(CORE_VERSION).toBe("1.0.0");
+    expect(CORE_VERSION).toBe("1.0.1");
     expect(PRESET_SCENARIOS.map(s => s.id)).toEqual([
       "oci-seoul-amd-pppoe", "oci-sanjose-arm-dualstack", "oci-multi-region", "oci-before-after"
     ]);

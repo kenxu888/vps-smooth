@@ -9,7 +9,7 @@ var import_node_fs = require("node:fs");
 var import_node_path = require("node:path");
 
 // ../core/dist/version.js
-var CORE_VERSION = "1.0.0";
+var CORE_VERSION = "1.0.1";
 
 // ../core/dist/profiles.js
 var VPS_PROFILES = [

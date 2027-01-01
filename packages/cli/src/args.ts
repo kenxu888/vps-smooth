@@ -9,7 +9,7 @@ import {
   type ProbeHostOptions, type SshConnectionInput
 } from "@vps-smooth/probe";
 
-export const CLI_VERSION = "1.0.0";
+export const CLI_VERSION = "1.0.1";
 
 export function detectOsLocale(env: NodeJS.ProcessEnv = process.env): Locale {
   return detectDefaultLocale([env.LC_ALL, env.LC_MESSAGES, env.LANG, Intl.DateTimeFormat().resolvedOptions().locale]
