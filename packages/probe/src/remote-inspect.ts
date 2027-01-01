@@ -1,6 +1,6 @@
 import type { RemoteSystemSnapshot } from "@vps-smooth/core";
-import { runCommand as defaultRunner, type CommandRunner } from "./command.js";
-import { validateHost, validatePort, validateTimeoutMs } from "./validate.js";
+import type { CommandRunner } from "./command.js";
+import { runSshCommand, type SshConnectionInput, type SshProcessRunner } from "./ssh-auth.js";
 
 /** Static POSIX sh. Only emit selected fields, never entire configs or command diagnostics. */
 export const REMOTE_INSPECT_SCRIPT = [
@@ -72,34 +72,29 @@ export function parseRemoteSnapshot(stdout: string): RemoteSystemSnapshot {
   return Object.fromEntries(Object.entries(snapshot).filter(([, value]) => value !== undefined));
 }
 
-export interface RemoteInspectOptions {
-  host: string;
-  user?: string;
-  port?: number;
-  timeoutMs?: number;
+export interface RemoteInspectOptions extends SshConnectionInput {
+  runner?: SshProcessRunner;
   runCommand?: CommandRunner;
 }
 
 export async function inspectRemoteViaSsh({
-  host, user, port = 22, timeoutMs = 10000, runCommand = defaultRunner
+  runCommand, runner = runCommand, ...conn
 }: RemoteInspectOptions): Promise<RemoteSystemSnapshot> {
-  const address = validateHost(host);
-  validatePort(port);
-  validateTimeoutMs(timeoutMs);
-  if (user !== undefined && (typeof user !== "string" || !/^[a-z_][a-z0-9_.-]{0,31}$/i.test(user))) {
-    throw new TypeError("Invalid SSH user");
+  if (runCommand && runner === runCommand && (conn.authMode ?? "agent") === "agent") {
+    // Keep the original runCommand contract, including BatchMode first.
+    runner = (file, args, { timeout, shell }) => {
+      const batch = args.indexOf("BatchMode=yes");
+      args.unshift(...args.splice(batch - 1, 2));
+      return runCommand(file, args, { timeout, shell });
+    };
   }
-  const target = user === undefined ? address : `${user}@${address}`;
-  const args = [
-    "-o", "BatchMode=yes", "-o", `ConnectTimeout=${Math.ceil(timeoutMs / 1000)}`,
-    "-o", "StrictHostKeyChecking=accept-new", "-p", String(port), "--", target, REMOTE_INSPECT_SCRIPT
-  ];
   let result;
   try {
-    result = await runCommand("ssh", args, { timeout: timeoutMs, shell: false });
-  } catch {
+    result = await runSshCommand(conn, REMOTE_INSPECT_SCRIPT, { runner });
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) throw error;
     throw new Error("Unable to complete SSH inspection");
   }
-  if (result.code) throw new Error("SSH inspection failed");
+  if (!result.ok) throw new Error("SSH inspection failed");
   return parseRemoteSnapshot(result.stdout);
 }

@@ -18,10 +18,10 @@ describe("host orchestration", () => {
       try {
         const options = { host: "Test.invalid", port: v4.port, label: "test", lookup, count: 2, intervalMs: 0 };
         const report = await probeHost(options);
-        expect(PROBE_VERSION).toBe("0.1.0");
+        expect(PROBE_VERSION).toBe("1.0.0");
         expect(lookup).toHaveBeenCalledWith("test.invalid", { all: true, verbatim: true });
         expect(report).toMatchObject({
-          host: "test.invalid", port: v4.port, version: "0.1.0", label: "test",
+          host: "test.invalid", port: v4.port, version: "1.0.0", label: "test",
           ipv4: { address: local, received: 2 }, ipv6: { address: "::1", received: 2 }
         });
         expect(new Date(report.timestamp).toISOString()).toBe(report.timestamp);
