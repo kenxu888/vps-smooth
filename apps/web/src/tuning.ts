@@ -1,5 +1,6 @@
 import {
-  analyzeLinkAndPlan, analyzeRouterAndPlan, buildTuningComparison, type DualSyncPlan, type OptimizationPlan,
+  CORE_VERSION, analyzeLinkAndPlan, analyzeRouterAndPlan, buildTuningComparison, inferProfileFromRemote,
+  inferRouterProfile, type DualSyncPlan, type OptimizationPlan,
   type RouterPlan, type TuningComparisonReport
 } from "@vps-smooth/core";
 import {
@@ -7,10 +8,12 @@ import {
   type GeneratedBundle, type GeneratedDualBundle, type GeneratedRouterBundle
 } from "@vps-smooth/generator";
 import { devices } from "./plans.js";
-import { readReports, routerSnapshot } from "./reports.js";
+import { readReports, routerSnapshot, snapshot } from "./reports.js";
 import {
-  active, extraPorts, loadReports, post, request, type Device, type Preview, type State, type TuningAction
+  active, connecting, example, extraPorts, loadReports, post, request, resetConnection, setProfile, stripSurroundingQuotes,
+  syncVpsRemote, type Device, type Preview, type State, type TuningAction
 } from "./state.js";
+import { translate, type T } from "./ui.js";
 
 export type Passwords = Partial<Record<Device, string>>;
 
@@ -20,17 +23,70 @@ function target(s: State, device: Device) {
 }
 
 function connection(s: State, device: Device, passwords: Passwords) {
-  const { authMode, keyPath } = device === "vps" ? s : s.router;
+  const fields = device === "vps" ? s : s.router;
+  const { authMode } = fields;
   const conn = { ...target(s, device), authMode };
   if (authMode === "key") {
-    if (!keyPath.trim()) throw Error("Missing key path");
-    return { ...conn, keyPath: keyPath.trim() };
+    const keyPath = stripSurroundingQuotes(fields.keyPath);
+    if (!keyPath) throw Error("Missing key path");
+    return { ...conn, keyPath };
   }
   if (authMode === "password") {
     if (!passwords[device]) throw Error("Missing password");
     return { ...conn, password: passwords[device] };
   }
   return conn;
+}
+
+export function loginError(t: T) {
+  return t("请检查 IP、端口、用户名以及本机免密/私钥/密码是否正确。",
+    "Check the IP address, port, username and SSH agent, key file or password.");
+}
+
+function recordRouterInspection(s: State, input: unknown, target: string) {
+  s.snapshot = routerSnapshot(input);
+  s.routerProfile = inferRouterProfile(s.snapshot).id;
+  s.connStatus.router = { state: "connected", target };
+}
+
+export async function connectDevice(s: State, device: Device, passwords: Passwords) {
+  const pending = { state: "connecting" } as const;
+  s.connStatus[device] = pending;
+  try {
+    const conn = connection(s, device, passwords);
+    const { host, port } = conn;
+    const endpoint = `${host}:${port}`;
+    const data = await post(s, device === "vps" ? "inspect" : "inspect-router", conn);
+    if (s.connStatus[device] !== pending) return;
+    if (device === "router") return recordRouterInspection(s, data.snapshot, endpoint);
+
+    const remote = snapshot(data.snapshot);
+    const report = active(s);
+    if (example(s)) {
+      // SSH inspection provides no latency or preferred IP family.
+      loadReports(s, [{
+        version: CORE_VERSION, timestamp: new Date().toISOString(), host, port, preferredFamily: "none", remote
+      }], "live");
+    } else {
+      if (report.host === host && report.port === port) s.reports[s.index] = { ...report, remote };
+      setProfile(s, inferProfileFromRemote(remote).id);
+    }
+    s.vpsRemote = remote;
+    s.connStatus.vps = { state: "connected", target: endpoint };
+  } catch {
+    if (s.connStatus[device] !== pending) return;
+    resetConnection(s, device);
+    s.connStatus[device] = { state: "error", error: loginError(translate(s.locale)) };
+  }
+}
+
+export async function pickKeyFile(s: State, device: Device) {
+  const data = await post(s, "pick-key", { locale: s.locale, device });
+  const path = typeof data.path === "string" ? stripSurroundingQuotes(data.path) : "";
+  if (data.canceled || !path) return { picked: false } as const;
+  (device === "vps" ? s : s.router).keyPath = path;
+  resetConnection(s, device);
+  return { picked: true, path: data.path as string } as const;
 }
 
 function sshBlock(s: State, device: Device) {
@@ -76,7 +132,10 @@ async function measure(s: State, passwords: Passwords) {
     if (reports[0]!.host !== sanitizeHost(s.host.trim()) || reports[0]!.port !== s.port) throw Error("Unexpected target");
     loadReports(s, reports, "live");
   }
-  if (router) s.snapshot = routerSnapshot((await post(s, "inspect-router", router)).snapshot);
+  if (router) {
+    const data = await post(s, "inspect-router", router);
+    recordRouterInspection(s, data.snapshot, `${router.host}:${router.port}`);
+  }
 }
 
 function payload(s: State, passwords: Passwords, action: "preview" | "confirm" | "rollback") {
@@ -187,6 +246,7 @@ async function complete(s: State, data: TuneResponse, passwords: Passwords) {
       s.source = "live";
       s.preset = "";
       s.draft = undefined;
+      syncVpsRemote(s);
     }
   }
   if (applied && afterRouter?.snapshot) s.snapshot = routerSnapshot(afterRouter.snapshot);
@@ -198,11 +258,21 @@ async function complete(s: State, data: TuneResponse, passwords: Passwords) {
 
 export async function runTuning(s: State, action: TuningAction, passwords: Passwords) {
   if (!s.local || s.busy || (action === "confirm") !== !!s.preview) throw Error("Unavailable");
+  // Read-only logins can overlap across devices. Keep shared CLI operations exclusive.
+  if (action === "connect-vps" || action === "connect-router") {
+    const device = action === "connect-vps" ? "vps" : "router";
+    if (s.connStatus[device].state === "connecting") return;
+    return connectDevice(s, device, passwords);
+  }
+  if (connecting(s)) throw Error("Unavailable");
   s.busy = action;
   s.preview = undefined;
   s.showResult = false;
   s.showHelp = false;
   try {
+    if (action === "pick-key-vps" || action === "pick-key-router") {
+      return await pickKeyFile(s, action === "pick-key-vps" ? "vps" : "router");
+    }
     if (action === "measure") return await measure(s, passwords);
     if (action === "apply-ssh-config" || action === "remove-ssh-config") return await configureSsh(s, action);
     const device = { "vps-only": "vps", "router-only": "router", "dual-sync": "dual" }[s.mode];
@@ -215,7 +285,8 @@ export async function runTuning(s: State, action: TuningAction, passwords: Passw
     else if (action === "confirm") await complete(s, { ...data, ok: data.ok && !failed }, passwords);
     else {
       s.result = undefined;
-      if (s.mode !== "vps-only") s.snapshot = undefined;
+      if (s.mode !== "vps-only") resetConnection(s, "router");
+      if (s.mode !== "router-only") resetConnection(s, "vps");
     }
   } finally {
     s.busy = undefined;

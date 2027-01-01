@@ -1,17 +1,52 @@
 import { ROUTER_PROFILES, analyzeRouterAndPlan, type RouterProfileId, type TuningMode } from "@vps-smooth/core";
+import { renderRouterSpecs, renderVpsSpecs } from "./device-specs.js";
 import { devices, routerState, tuningPlan } from "./plans.js";
 import type { Device, State } from "./state.js";
+import { loginError } from "./tuning.js";
 import { activeClass, button, escape, field, finding, heading, icon, selected, toggle, type T } from "./ui.js";
+
+export function connectionActions(s: State, device: Device, t: T) {
+  const { state } = s.connStatus[device];
+  const labels = {
+    idle: t("未连接", "Not connected"), connecting: t("连接中…", "Connecting…"),
+    connected: t("已连接", "Connected"), error: t("登录失败", "Login failed")
+  };
+  const tone = { idle: "muted", connecting: "info", connected: "good", error: "error" }[state];
+  const connected = state === "connected";
+  const label = connected ? t("重新连接", "Reconnect") : state === "connecting" ? labels.connecting : t("连接登录", "Connect");
+  return `<span class="badge connBadge ${tone}" role="status">${labels[state]}</span>
+    ${button("connect-" + device, label, connected ? "reset" : "terminal", connected ? "" : "primary", state === "connecting")}`;
+}
+
+function keyEntry(s: State, device: Device, t: T) {
+  const placeholder = s.os === "windows"
+    ? t("例如 C:\\Users\\你的名字\\Downloads\\oci.key", "e.g. C:\\Users\\you\\Downloads\\oci.key")
+    : t("例如 ~/.ssh/oci.key", "e.g. ~/.ssh/oci.key");
+  const hint = t("填写或点击「浏览…」选择本机私钥文件（如甲骨文 .key / .pem，绝不上传内容）。Windows 可右键私钥 →「复制文件地址」直接粘贴，自动去除引号。",
+    "Enter or click Browse to select a local SSH private key (.key / .pem, never uploaded). Quoted Windows paths are cleaned automatically.");
+  const path = device === "vps" ? s.keyPath : s.router.keyPath;
+  return `<div class="keyEntry">
+    <div class="keyPicker">
+      ${field("keyPath", t("本机私钥完整路径", "Full local key path"), path, { placeholder })}
+      ${button("pick-key-" + device, t("浏览…", "Browse…"), "folder")}
+    </div>
+    <small class="keyHint">${icon("shield")}<span>${hint}</span></small>
+  </div>`;
+}
 
 function connectionCard(s: State, device: Device, t: T) {
   const vps = device === "vps";
   const conn = vps ? s : s.router;
+  const { state } = s.connStatus[device];
   const auth = { agent: t("本机免密", "SSH Agent"), key: t("私钥文件", "Key file"), password: t("密码", "Password") };
   const agentHint = t("复用本机 ssh-agent 或 ~/.ssh 中的密钥，无需输入密码。",
     "Reuse keys from your local ssh-agent or ~/.ssh without entering a password.");
   return `<article class="connection stack" data-device="${device}">
-    <h3 class="row">${icon(vps ? "server" : "network")}${vps ? "VPS" : t("旁路由 / 软路由", "Router")}
-      <small>${vps ? "SSH" : "OpenWrt · ImmortalWrt · Linux"}</small></h3>
+    <div class="row connectionHead">
+      <h3 class="row">${icon(vps ? "server" : "network")}${vps ? "VPS" : t("旁路由 / 软路由", "Router")}
+        <small>${vps ? "SSH" : "OpenWrt · ImmortalWrt · Linux"}</small></h3>
+      <div class="row connectionActions">${connectionActions(s, device, t)}</div>
+    </div>
     <div class="endpoint">
       ${field("host", t("IP 或主机名", "IP or hostname"), conn.host, { placeholder: vps ? "vps.example.com" : "192.168.1.1" })}
       ${field("port", t("端口", "Port"), conn.port, { min: 1, max: 65535 })}
@@ -23,10 +58,13 @@ function connectionCard(s: State, device: Device, t: T) {
           `<button type="button" data-auth="${key}" aria-pressed="${conn.authMode === key}"
             class="${activeClass(conn.authMode === key)}"${key === "agent" ? ` title="${agentHint}"` : ""}>${label}</button>`).join("")}
       </div>
-      ${conn.authMode === "key" ? field("keyPath", t("本机私钥路径", "Local key path"), conn.keyPath) :
-        conn.authMode === "password" ? `<label class="field">${auth.password}
+      ${conn.authMode === "password" ? `<label class="field">${auth.password}
           <span class="control"><input type="password" autocomplete="new-password" spellcheck="false" data-password="${device}"></span></label>` : ""}
     </div>
+    ${conn.authMode === "key" ? keyEntry(s, device, t) : ""}
+    ${state === "error" ? `<p class="loginError error" role="alert">${loginError(t)}</p>` : ""}
+    ${state === "connected" && vps && s.vpsRemote ? renderVpsSpecs(s.vpsRemote, t) : ""}
+    ${state === "connected" && !vps && s.snapshot ? renderRouterSpecs(s.snapshot, t) : ""}
   </article>`;
 }
 
@@ -95,12 +133,12 @@ export function routerAudit(s: State, t: T) {
   const snapshot = routerState(s);
   const plan = analyzeRouterAndPlan(snapshot, { profileId: s.routerProfile });
   const ready = !s.local || s.snapshot;
-  return `<section class="glass panel">
+  return `<section class="glass panel" data-router-audit>
     ${heading("network", t("路由器体检", "Router audit"), s.mode === "router-only" ? routerSelect(s, t) : "")}
     ${ready ? `<div class="row spread"><b>${escape(snapshot.distro ?? routerName(s.routerProfile, t))}</b>
       <span class="badge">${s.local ? t("实测数据", "Live result") : t("预设模拟", "Preset")} · ${plan.summary.score}/100 · ${plan.summary.grade}</span></div>
       <p class="snapshot">WAN MTU ${snapshot.wanMtu ?? "—"} · qdisc ${escape(snapshot.defaultQdisc ?? "—")} · conntrack ${snapshot.conntrackCount ?? "—"} / ${snapshot.conntrackMax ?? "—"}</p>
-      ${plan.findings.map(f => finding(s, f)).join("")}` : `<p>${t("点击「一键实测」读取路由器快照。", "Probe now to inspect the router.")}</p>`}
+      ${plan.findings.map(f => finding(s, f)).join("")}` : `<p>${t("登录或点击「一键实测」读取路由器快照。", "Connect or select Probe now to inspect the router.")}</p>`}
   </section>`;
 }
 

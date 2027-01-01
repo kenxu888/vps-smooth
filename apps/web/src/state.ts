@@ -1,7 +1,7 @@
 import {
   PRESET_SCENARIOS, analyzeLinkAndPlan, createSimulatedProbe, diffPlans, getVpsProfile,
   detectDefaultLocale, inferProfileFromRemote, rankNodes, type HostProbeReport, type Locale, type VpsProfileId,
-  type RouterProfileId, type RouterSystemSnapshot, type TuningComparisonReport, type TuningMode
+  type RemoteSystemSnapshot, type RouterProfileId, type RouterSystemSnapshot, type TuningComparisonReport, type TuningMode
 } from "@vps-smooth/core";
 import { sanitizePort } from "@vps-smooth/generator";
 import { readReports, snapshot, type Bootstrap } from "./reports.js";
@@ -15,8 +15,11 @@ export const routerFiles = { routerApplyScript: "router-apply.sh", routerRollbac
 export const dualFile = { dualAuditPlanMarkdown: "dual-audit-plan.md" };
 export type Tab = keyof typeof files | keyof typeof routerFiles | keyof typeof dualFile;
 export type Device = "vps" | "router";
+export type ConnState = "idle" | "connecting" | "connected" | "error";
+type ConnectionStatus = { state: ConnState; error?: string; target?: string };
 export type AuthMode = "agent" | "key" | "password";
-export type TuningAction = "measure" | "apply-ssh-config" | "remove-ssh-config" | "preview" | "confirm" | "rollback";
+export type TuningAction = "measure" | "apply-ssh-config" | "remove-ssh-config" | "preview" | "confirm" | "rollback"
+  | `connect-${Device}` | `pick-key-${Device}`;
 export type ComparisonResult = TuningComparisonReport & { executionFailed?: boolean };
 export interface Preview {
   scripts: { name: string; content: string; target: string; settings: string[] }[];
@@ -44,6 +47,14 @@ function browserLocale() {
   return detectDefaultLocale(typeof navigator === "undefined" ? [] : [...(navigator.languages ?? []), navigator.language]);
 }
 
+export function stripSurroundingQuotes(value: string) {
+  const text = value.trim();
+  if (text.length > 1 && (text[0] === '"' || text[0] === "'") && text.at(-1) === text[0]) {
+    return text.slice(1, -1).trim();
+  }
+  return text;
+}
+
 export function createState(local?: Bootstrap, locale: Locale = local?.defaultLocale ?? browserLocale()) {
   const state = {
     local, locale, theme: "light" as "light" | "dark", view: "probe" as View,
@@ -56,6 +67,8 @@ export function createState(local?: Bootstrap, locale: Locale = local?.defaultLo
     busy: undefined as Operation | TuningAction | undefined,
     mode: "vps-only" as TuningMode, routerProfile: "openwrt-arm-side" as RouterProfileId,
     authMode: "agent" as AuthMode, keyPath: "",
+    connStatus: { vps: { state: "idle" }, router: { state: "idle" } } as Record<Device, ConnectionStatus>,
+    vpsRemote: undefined as RemoteSystemSnapshot | undefined,
     writtenAliases: {} as Partial<Record<Device, string>>,
     router: { host: "", port: 22, user: "root", authMode: "agent" as AuthMode, keyPath: "" },
     snapshot: undefined as RouterSystemSnapshot | undefined,
@@ -73,6 +86,23 @@ export function createState(local?: Bootstrap, locale: Locale = local?.defaultLo
 export type State = ReturnType<typeof createState>;
 export const active = (s: State) => s.reports[s.index]!;
 export const example = (s: State) => s.source === "preset" || s.source === "simulation";
+export const connecting = (s: State) => Object.values(s.connStatus).some(status => status.state === "connecting");
+
+export function resetConnection(s: State, device: Device) {
+  s.connStatus[device] = { state: "idle" };
+  if (device === "vps") s.vpsRemote = undefined;
+  else s.snapshot = undefined;
+}
+
+export function syncVpsRemote(s: State) {
+  const report = active(s);
+  if (example(s) || report.host !== s.host || report.port !== s.port) return;
+  // A subsequent TCP-only probe has no SSH information of its own.
+  if (!report.remote && s.vpsRemote && s.connStatus.vps.target === `${report.host}:${report.port}`) {
+    s.reports[s.index] = { ...report, remote: s.vpsRemote };
+  }
+  s.vpsRemote = active(s).remote;
+}
 
 function syncTarget(s: State) {
   const r = active(s);
@@ -83,6 +113,8 @@ function syncTarget(s: State) {
   s.sim = simulation(r);
   s.host = example(s) ? "" : r.host;
   s.port = r.port;
+  if (example(s) || s.connStatus.vps.target !== `${r.host}:${r.port}`) resetConnection(s, "vps");
+  syncVpsRemote(s);
   s.query = "";
   s.severity = "all";
 }
@@ -220,7 +252,7 @@ export async function post(s: State, endpoint: string, payload: object, options?
 }
 
 export async function runLocal(s: State, op: Operation) {
-  if (!s.local || s.busy) throw Error("Unavailable");
+  if (!s.local || s.busy || connecting(s)) throw Error("Unavailable");
   const body = request(s, op);
   const original = active(s);
   s.busy = op;
@@ -231,6 +263,7 @@ export async function runLocal(s: State, op: Operation) {
       const remote = { ...original.remote, ...snapshot(data.snapshot) };
       s.draft = undefined;
       s.reports[s.index] = { ...original, remote };
+      syncVpsRemote(s);
       if (remote.ramMb || remote.isOci !== undefined) setProfile(s, inferProfileFromRemote(remote).id);
     } else {
       loadReports(s, readReports(op === "probe" ? data.report : data.reports), "live");

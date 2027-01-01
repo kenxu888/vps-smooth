@@ -77,11 +77,20 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
   const handlers: Record<string, (event: unknown) => Promise<void>> = {};
   const showModal = vi.fn();
   const focus = vi.fn();
+  const updates = {
+    vps: { innerHTML: "", remove: vi.fn() },
+    router: { innerHTML: "", remove: vi.fn() }
+  };
   const app = {
     innerHTML: "",
     querySelector(selector: string) {
       if (selector === "dialog" && this.innerHTML.includes("<dialog")) return { showModal, addEventListener() {} };
       if (selector === "#sheet-title" || selector === '[data-action="help"]') return { focus: () => focus(selector) };
+      for (const device of ["vps", "router"] as const) {
+        if (selector === `[data-device="${device}"]`) return {
+          querySelector: (part: string) => [".connectionActions", ".deviceSpecs, .loginError"].includes(part) ? updates[device] : null
+        };
+      }
       return null;
     },
     querySelectorAll: () => [],
@@ -125,23 +134,179 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
   const window = { addEventListener() {}, scrollTo() {}, setTimeout() {} };
   class Input {
     validity = { valid: true };
-    constructor(readonly name: string, readonly value: string, readonly type: string, readonly device: string) {}
+    constructor(readonly name: string, public value: string, readonly type: string, readonly device: string) {}
     closest() { return { dataset: { device: this.device } }; }
   }
   runInNewContext(read("app.js"), {
-    document, navigator, window, fetch, HTMLInputElement: Input, clearTimeout() {},
+    document, navigator, window, fetch, HTMLInputElement: Input, HTMLSelectElement: class {}, clearTimeout() {},
     Blob, URL: { createObjectURL, revokeObjectURL() {} }, setTimeout: window.setTimeout
   });
   const click = (dataset: Record<string, string>, device?: string) =>
     handlers.click!({ target: { closest: () => ({ dataset, closest: () => ({ dataset: { device } }) }) } });
   return {
-    app, fetch, click, documentElement, writeText, showModal, comparison, dualBundle, focus, link, createObjectURL,
+    app, fetch, click, documentElement, writeText, showModal, comparison, dualBundle, focus, link, createObjectURL, updates,
     action: (action: string) => click({ action }),
-    input: (device: string, name: string, value: string, type = "text") =>
-      handlers.input!({ target: new Input(name, value, type, device) }),
+    input: (device: string, name: string, value: string, type = "text", event = "input") => {
+      const target = new Input(name, value, type, device);
+      handlers[event]!({ target });
+      return target;
+    },
+    enter: (target: Input, isComposing = false) => handlers.keydown!({ key: "Enter", target, isComposing, preventDefault() {} }),
     escape: () => handlers.keydown!({ key: "Escape", preventDefault() {} })
   };
 }
+
+describe("bundled device connections", () => {
+  function card(html: string, device: string) {
+    return html.split(`data-device="${device}"`)[1]!.split("</article>")[0]!;
+  }
+
+  it("allows overlapping logins on different cards and discards a response after editing its target", async () => {
+    const { app, click, input, action, fetch } = mountBundle(true, "dual-sync");
+    await click({ mode: "dual-sync" });
+    input("router", "host", "192.168.1.1");
+    let finish!: (response: Response) => void;
+    fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const pending = action("connect-vps");
+    await action("connect-vps");
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, snapshot: { distro: "OpenWrt" } }));
+    await action("connect-router");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/inspect", "/api/inspect-router"]);
+    expect(card(app.innerHTML, "vps")).toContain("连接中…");
+    expect(card(app.innerHTML, "router")).toContain("已连接");
+    input("vps", "host", "next.example.invalid");
+    finish(Response.json({ ok: true, snapshot: { hostname: "old-target" } }));
+    await pending;
+    await action("theme");
+    expect(card(app.innerHTML, "router")).toContain("已连接");
+    expect(card(app.innerHTML, "vps")).toContain("未连接");
+    expect(app.innerHTML).not.toContain("old-target");
+  });
+
+  it("browses for a local file, cleans pasted paths, and connects a VPS with the selected path", async () => {
+    const { app, click, input, action, fetch, updates } = mountBundle(true, "dual-sync");
+    await click({ mode: "dual-sync" });
+    for (const device of ["vps", "router"]) {
+      const initial = card(app.innerHTML, device);
+      expect(initial).toContain("未连接");
+      expect(initial).toContain("连接登录");
+      expect(initial).toContain(`data-action="connect-${device}"`);
+    }
+    await click({ os: "windows" });
+    await click({ auth: "key" }, "vps");
+    const key = card(app.innerHTML, "vps");
+    expect(key).toContain("例如 C:\\Users\\你的名字\\Downloads\\oci.key");
+    expect(key).toContain("浏览…");
+    expect(key).toContain("复制文件地址");
+    expect(key).toContain('data-action="pick-key-vps"');
+    expect(card(app.innerHTML, "router")).not.toContain("浏览…");
+    const path = "C:\\Local Files\\oci.key";
+    expect(input("vps", "keyPath", '"' + path + '"').value).toBe(path);
+    expect(input("vps", "keyPath", "'~/.ssh/local.pem'", "text", "change").value).toBe("~/.ssh/local.pem");
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, path: ' "' + path + '" ' }));
+    await action("pick-key-vps");
+    const [url, options] = fetch.mock.calls[0]!;
+    expect([url, options.method, JSON.parse(String(options.body))]).toEqual(["/api/pick-key", "POST", { locale: "zh", device: "vps" }]);
+    expect(card(app.innerHTML, "vps")).toContain(`value="${path}"`);
+    input("vps", "host", "node.example.invalid");
+    input("vps", "port", "2202", "number");
+    input("vps", "user", "ubuntu");
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, snapshot: {
+      distro: "Ubuntu 24.04", kernel: "6.8.0", uptimeSec: 3600, cpuModel: "Ampere Altra", cpuCores: 4,
+      ramUsedMb: 1434, ramMb: 24576, swapUsedMb: 512, swapMb: 1024, diskUsedGb: 8, diskTotalGb: 40,
+      netIface: "ens3", linkSpeedMbps: 1000, linkDuplex: "full", sshDaemon: "openssh"
+    } }));
+    const task = action("connect-vps");
+    expect(card(app.innerHTML, "vps")).toContain("连接中…");
+    expect(card(app.innerHTML, "router")).toContain("未连接");
+    await task;
+    const [inspect, request] = fetch.mock.calls[1]!;
+    expect([inspect, request.method]).toEqual(["/api/inspect", "POST"]);
+    expect(JSON.parse(String(request.body))).toEqual({
+      host: "node.example.invalid", port: 2202, user: "ubuntu", authMode: "key", keyPath: path
+    });
+    const vps = card(app.innerHTML, "vps");
+    for (const value of ["已连接", "重新连接", "设备硬件与网络参数", "Ubuntu 24.04", "6.8.0", "1 小时", "OpenSSH",
+      "Ampere Altra", "4 核", "1.4 / 24.0 GiB", "0.5 / 1.0 GiB", "8.0 / 40.0 GiB · 20%",
+      "ens3", "1 Gbps (1000 Mbps) · 全双工"]) expect(vps).toContain(value);
+    expect(vps.match(/<progress\b/g)).toHaveLength(3);
+    expect(vps).not.toMatch(/\sstyle\s*=|<style\b|<script\b|\son\w+=/i);
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, canceled: true }));
+    await action("pick-key-vps");
+    expect(card(app.innerHTML, "vps")).toContain(`value="${path}"`);
+    expect(card(app.innerHTML, "vps")).toContain("已连接");
+    input("vps", "host", "next.example.invalid");
+    expect(updates.vps.innerHTML).toContain("未连接");
+    expect(updates.vps.remove).toHaveBeenCalledOnce();
+    expect(updates.router.remove).not.toHaveBeenCalled();
+    await action("theme");
+    expect(card(app.innerHTML, "vps")).not.toContain("deviceSpecs");
+  });
+
+  it("inspects the router independently, displays OpenWrt counters, and scopes failures to the VPS", async () => {
+    const { app, fetch, click, input, action, updates } = mountBundle(true, "dual-sync");
+    await click({ mode: "dual-sync" });
+    await click({ auth: "key" }, "router");
+    input("router", "host", "192.168.1.1");
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, path: "'~/.ssh/router.pem'" }));
+    await action("pick-key-router");
+    expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toEqual({ locale: "zh", device: "router" });
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, snapshot: {
+      osFamily: "openwrt", distro: "OpenWrt 24.10", cpuModel: "Intel N100", sshDaemon: "dropbear",
+      overlayAvailMb: 268, linkSpeedMbps: 2500, linkDuplex: "full", netIface: "br-lan",
+      conntrackCount: 237, conntrackMax: 131072, firewallBackend: "fw4-nftables"
+    } }));
+    await action("connect-router");
+    const [url, request] = fetch.mock.calls[1]!;
+    expect([url, request.method]).toEqual(["/api/inspect-router", "POST"]);
+    expect(JSON.parse(String(request.body))).toEqual({
+      host: "192.168.1.1", port: 22, user: "root", authMode: "key", keyPath: "~/.ssh/router.pem"
+    });
+    const router = card(app.innerHTML, "router");
+    for (const value of ["已连接", "OpenWrt 24.10", "Intel N100", "Dropbear", "/overlay", "268 MiB",
+      "2.5 Gbps (2500 Mbps)", "conntrack", "237 / 131072", "fw4-nftables"]) expect(router).toContain(value);
+    await click({ auth: "password" }, "vps");
+    const ephemeral = crypto.randomUUID();
+    input("vps", "", ephemeral, "password");
+    fetch.mockResolvedValueOnce(Response.json({ ok: false, error: ephemeral }, { status: 400 }));
+    await action("connect-vps");
+    expect(JSON.parse(String(fetch.mock.calls[2]![1].body)).password === ephemeral).toBe(true);
+    expect(app.innerHTML.includes(ephemeral)).toBe(false);
+    const vps = card(app.innerHTML, "vps");
+    expect(vps).toContain('connBadge error');
+    expect(vps).toContain("登录失败");
+    expect(vps).toContain('role="alert"');
+    expect(vps).toContain("请检查 IP、端口、用户名");
+    expect(card(app.innerHTML, "router")).toBe(router);
+    expect(app.innerHTML).not.toMatch(/\sstyle\s*=|<style\b|<script\b|\son\w+=/i);
+    input("vps", "", crypto.randomUUID(), "password");
+    expect(updates.vps.innerHTML).toContain("未连接");
+    expect(updates.vps.remove).toHaveBeenCalledOnce();
+    await click({ auth: "agent" }, "router");
+    expect(card(app.innerHTML, "router")).toContain("未连接");
+    expect(card(app.innerHTML, "router")).not.toContain("deviceSpecs");
+  });
+
+  it.each(["host", "port", "user", "keyPath", "password"])("connects with Enter from %s and clears status on edit", async name => {
+    const { app, click, fetch, input, enter, updates } = mountBundle(true, "router-only");
+    await click({ mode: "router-only" });
+    input("router", "host", "192.168.1.1");
+    if (name === "password" || name === "keyPath") await click({ auth: name === "password" ? name : "key" }, "router");
+    const values = { host: "router.example.invalid", port: "2222", user: "root", keyPath: "~/.ssh/local.pem", password: crypto.randomUUID() };
+    const type = name === "password" ? name : name === "port" ? "number" : "text";
+    const edit = (value: string) => input("router", name === "password" ? "" : name, value, type);
+    const field = edit(values[name as keyof typeof values]);
+    await enter(field, true);
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, snapshot: { osFamily: "openwrt" } }));
+    await enter(field);
+    expect(fetch.mock.calls[0]![0]).toBe("/api/inspect-router");
+    expect(card(app.innerHTML, "router")).toContain("已连接");
+    edit(name === "port" ? "22" : "");
+    expect(updates.router.innerHTML).toContain("未连接");
+    expect(updates.router.remove).toHaveBeenCalledOnce();
+  });
+});
 
 describe("bundled one-click workflow", () => {
   it.each(["zh-CN", "en-US"])("opens the %s guide and restores focus on Escape or Close", async language => {
