@@ -1,8 +1,17 @@
 import type { AuditFinding, Locale, VpsProfile } from "@vps-smooth/core";
-import type { State } from "./state.js";
+import type { ComparisonResult, State } from "./state.js";
 
 export const translate = (locale: Locale) => (zh: string, en: string) => locale === "zh" ? zh : en;
 export type T = ReturnType<typeof translate>;
+
+// Legacy comparisons may omit status or default to verified even when execution failed.
+export function deliveryWarning(report: ComparisonResult, t: T) {
+  if (report.executionFailed) {
+    return t("优调执行异常 · 请检查设备状态并重新实测", "Tuning failed · Check the devices and probe again");
+  }
+  if (!report.deliveryStatus) return t("未提供交付状态", "Delivery status unavailable");
+}
+
 export function escape(value: unknown) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -18,6 +27,7 @@ const paths = {
   server: "M5 3h14q2 0 2 2v4q0 2-2 2H5q-2 0-2-2V5q0-2 2-2zm0 10h14q2 0 2 2v4q0 2-2 2H5q-2 0-2-2v-4q0-2 2-2zM7 7h.1M7 17h.1",
   chart: "M4 20v-7m7 7V4m7 16V9",
   diff: "M3 7h17l-4-4m5 14H4l4 4",
+  help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3h.01",
   moon: "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
   sun: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0Z",
   globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20m-10-10q-8 10 0 20 8-10 0-20Z",
@@ -29,6 +39,7 @@ const paths = {
   layers: "m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5",
   shield: "M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5zM8 12l3 3 5-6",
   check: "m5 12 4 4L19 6",
+  cross: "M6 6l12 12M6 18 18 6",
   list: "M9 4H6q-2 0-2 2v14q0 2 2 2h12q2 0 2-2V6q0-2-2-2h-3m-6-2h6v4H9zm0 10 2 2 4-4m-6 8h6",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6",
   copy: "M9 9h12v12H9ZM5 15H3V3h12v2",
@@ -78,11 +89,15 @@ export function profileName(t: T, profile: VpsProfile) {
   return t("通用 ", "Generic ") + profile.ramMb / 1024 + "G" + (profile.ramMb >= 8192 ? "+" : "");
 }
 
+export function severityLabel(t: T, severity: AuditFinding["severity"]) {
+  const levels = { info: t("提示", "Info"), warning: t("警告", "Warning"), error: t("严重", "Error") };
+  return levels[severity];
+}
+
 export function finding(s: State, f: AuditFinding, matched = true) {
   const t = translate(s.locale);
-  const levels = { info: t("提示", "Info"), warning: t("警告", "Warning"), error: t("严重", "Error") };
   return `<article class="finding">
-    <div class="row"><span class="badge ${matched ? escape(f.severity) : ""}">${matched ? levels[f.severity] : t("未触发", "Inactive")}</span>
+    <div class="row"><span class="badge ${matched ? escape(f.severity) : ""}">${matched ? severityLabel(t, f.severity) : t("未触发", "Inactive")}</span>
     <b>${escape(t(f.titleZh, f.title))}</b><small>${escape(f.ruleId)}</small></div>
     <p>${escape(t(f.messageZh, f.message))} ${f.evidence ? `<code>${escape(f.evidence)}</code>` : ""}</p>
     <p class="fix">${icon("spark")}${escape(t(f.recommendationZh, f.recommendation))}</p></article>`;

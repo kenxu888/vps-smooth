@@ -17,6 +17,7 @@ export type Tab = keyof typeof files | keyof typeof routerFiles | keyof typeof d
 export type Device = "vps" | "router";
 export type AuthMode = "agent" | "key" | "password";
 export type TuningAction = "measure" | "apply-ssh-config" | "remove-ssh-config" | "preview" | "confirm" | "rollback";
+export type ComparisonResult = TuningComparisonReport & { executionFailed?: boolean };
 export interface Preview {
   scripts: { name: string; content: string; target: string; settings: string[] }[];
 }
@@ -58,8 +59,8 @@ export function createState(local?: Bootstrap, locale: Locale = local?.defaultLo
     writtenAliases: {} as Partial<Record<Device, string>>,
     router: { host: "", port: 22, user: "root", authMode: "agent" as AuthMode, keyPath: "" },
     snapshot: undefined as RouterSystemSnapshot | undefined,
-    preview: undefined as Preview | undefined, result: undefined as TuningComparisonReport | undefined,
-    showResult: false,
+    preview: undefined as Preview | undefined, result: undefined as ComparisonResult | undefined,
+    showResult: false, showHelp: false,
     hardenSsh: false, applyFirewall: true, ports: "", tab: "applyScript" as Tab,
     query: "", severity: "all",
     before: baseline.reports[0]!, after: baseline.reports[1]!
@@ -203,15 +204,18 @@ export function request(s: State, op: Operation) {
   return { host: s.host.trim(), port: s.port, count: s.count, includePmtu: s.includePmtu, family: "both" };
 }
 
-export async function post(s: State, endpoint: string, payload: object) {
+export async function post(s: State, endpoint: string, payload: object, options?: { acceptComparison: boolean }) {
   if (!s.local) throw Error("Offline");
   const response = await fetch(s.local.apiBase + "/api/" + endpoint, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     mode: "same-origin", redirect: "error", cache: "no-store"
   });
+  const data = await response.json().catch(() => undefined);
+  // A failed verification can carry the complete report, even on a non-2xx response.
+  if (options?.acceptComparison && data?.comparison && typeof data.comparison === "object" &&
+      !Array.isArray(data.comparison)) return { ...data, ok: response.ok && data.ok === true };
   if (!response.ok) throw Error("Request failed");
-  const data = await response.json();
-  if (data.ok !== true) throw Error("Operation failed");
+  if (data?.ok !== true) throw Error("Operation failed");
   return data;
 }
 

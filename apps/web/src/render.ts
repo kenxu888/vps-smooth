@@ -87,6 +87,7 @@ export function render(s: State) {
   const content = { probe: audit, ssh: sshView, server: serverView, compare: compareView, diff: diffView };
   const light = s.theme === "light";
   const theme = light ? t("深海蓝宝石", "Dark Sapphire") : t("浅色珠光", "Light Pearlescent");
+  const help = t("使用说明", "User Guide");
   return `<header class="glass dock row"${s.busy ? " inert" : ""}>
     <div class="brand row"><span class="logo">${icon("pulse")}</span>VPS Smooth<small>v${WEB_VERSION}</small></div>
     <nav class="row" aria-label="${t("工作台", "Workbench")}">
@@ -96,6 +97,7 @@ export function render(s: State) {
     </nav>
     <div class="tools row">
       <span class="status ${s.local ? "good" : ""}">${s.local ? t("本地实测已连接", "Live Probe Ready") : t("本地离线模式", "Offline Mode")}</span>
+      <button class="round" data-action="help" title="${help}" aria-label="${help}" aria-haspopup="dialog">${icon("help")}</button>
       <button class="lang row" data-action="locale" aria-label="${t("Switch to English", "切换至中文")}">${icon("globe")}${t("EN", "中")}</button>
       <button class="round" data-action="theme" title="${theme}" aria-label="${theme}">${icon(light ? "moon" : "sun")}</button>
     </div>

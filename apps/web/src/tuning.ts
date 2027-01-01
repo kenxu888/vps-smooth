@@ -97,6 +97,7 @@ function payload(s: State, passwords: Passwords, action: "preview" | "confirm" |
 }
 
 interface TuneResponse {
+  ok: boolean;
   dryRun?: boolean;
   bundle?: GeneratedBundle;
   routerBundle?: GeneratedRouterBundle;
@@ -170,10 +171,15 @@ async function complete(s: State, data: TuneResponse, passwords: Passwords) {
     }
   });
   if (result.mode !== s.mode || !Array.isArray(result.metrics) || !result.backups ||
+      (result.beforeIssues != null && !Array.isArray(result.beforeIssues)) ||
+      (result.connectivity && !Array.isArray(result.connectivity.checks)) ||
       !Array.isArray(result.remainingFindings) || !Array.isArray(result.resolvedFindings) ||
       ![result.scoreDelta, result.beforeScore, result.afterScore, result.vpsResolvedCount, result.routerResolvedCount]
         .every(Number.isFinite)) throw Error("Invalid comparison");
-  if (afterVps?.probe) {
+  // A failed check describes the attempted changes, not the device state after rollback.
+  const rollback = result.deliveryStatus === "rolled-back-on-check-failure" || result.deliveryStatus === "rollback-failed";
+  const applied = data.ok && !rollback;
+  if (applied && afterVps?.probe) {
     const probe = readReports(afterVps.probe)[0]!;
     if (probe.host === sanitizeHost(s.host.trim()) && probe.port === s.port) {
       s.reports = [probe];
@@ -183,8 +189,10 @@ async function complete(s: State, data: TuneResponse, passwords: Passwords) {
       s.draft = undefined;
     }
   }
-  if (afterRouter?.snapshot) s.snapshot = routerSnapshot(afterRouter.snapshot);
-  s.result = result;
+  if (applied && afterRouter?.snapshot) s.snapshot = routerSnapshot(afterRouter.snapshot);
+  // Older CLI versions omit the issue list required by the Markdown formatter.
+  s.result = { ...result, beforeIssues: result.beforeIssues ?? [] };
+  if (!data.ok && !rollback) s.result.executionFailed = true;
   s.showResult = true;
 }
 
@@ -193,17 +201,18 @@ export async function runTuning(s: State, action: TuningAction, passwords: Passw
   s.busy = action;
   s.preview = undefined;
   s.showResult = false;
+  s.showHelp = false;
   try {
     if (action === "measure") return await measure(s, passwords);
     if (action === "apply-ssh-config" || action === "remove-ssh-config") return await configureSsh(s, action);
     const device = { "vps-only": "vps", "router-only": "router", "dual-sync": "dual" }[s.mode];
     const endpoint = (action === "rollback" ? "rollback-" : "tune-") + device;
-    const data: TuneResponse = await post(s, endpoint, payload(s, passwords, action));
-    for (const exec of [data.exec, data.vpsExec, data.routerExec]) {
-      if (exec && (exec.ok === false || exec.success === false || exec.exitCode)) throw Error("Execution failed");
-    }
+    const data: TuneResponse = await post(s, endpoint, payload(s, passwords, action), { acceptComparison: action === "confirm" });
+    const failed = [data.exec, data.vpsExec, data.routerExec].some(exec =>
+      exec && (exec.ok === false || exec.success === false || exec.exitCode));
+    if (failed && !(action === "confirm" && data.comparison)) throw Error("Execution failed");
     if (action === "preview") s.preview = preview(s, data);
-    else if (action === "confirm") await complete(s, data, passwords);
+    else if (action === "confirm") await complete(s, { ...data, ok: data.ok && !failed }, passwords);
     else {
       s.result = undefined;
       if (s.mode !== "vps-only") s.snapshot = undefined;
