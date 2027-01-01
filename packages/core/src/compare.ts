@@ -1,7 +1,11 @@
 import type {
-  AnalyzePlanOptions, HostProbeReport, MultiNodeComparison, NodeRankingEntry, OptimizationPlan, PlanDiffReport
+  AnalyzePlanOptions, AuditFinding, ComparisonMetricDelta, HostProbeReport, MultiNodeComparison,
+  NodeRankingEntry, OptimizationPlan, PlanDiffReport, RouterPlan, RouterSystemSnapshot, TuningComparisonReport, TuningMode
 } from "./types.js";
-import { analyzeLinkAndPlan } from "./audit.js";
+import { analyzeLinkAndPlan, grade } from "./audit.js";
+import { formatNumber } from "./formatter.js";
+import { measuredPathMtu, tuningScore } from "./router.js";
+import { hasConntrackPressure, isFairQueue } from "./rules.js";
 import { linkMetrics } from "./scoring.js";
 
 function compareNodes(a: NodeRankingEntry, b: NodeRankingEntry): number {
@@ -39,16 +43,128 @@ function delta(before?: number, after?: number): number | undefined {
   return before === undefined || after === undefined ? undefined : after - before;
 }
 
+function absentFrom(items: AuditFinding[], other: AuditFinding[]): AuditFinding[] {
+  const ids = new Set(other.map(item => item.ruleId));
+  return items.filter(item => !ids.has(item.ruleId));
+}
+
 export function diffPlans(before: OptimizationPlan, after: OptimizationPlan): PlanDiffReport {
   const a = before.summary, b = after.summary;
-  const previous = new Set(before.findings.map(item => item.ruleId));
-  const current = new Set(after.findings.map(item => item.ruleId));
   return {
     before, after, scoreDelta: b.score - a.score,
     rttDeltaMs: delta(a.effectiveRttMs, b.effectiveRttMs),
     jitterDeltaMs: delta(a.jitterMs, b.jitterMs),
     lossDelta: b.lossRate - a.lossRate,
-    resolvedFindings: before.findings.filter(item => !current.has(item.ruleId)),
-    newFindings: after.findings.filter(item => !previous.has(item.ruleId))
+    resolvedFindings: absentFrom(before.findings, after.findings),
+    newFindings: absentFrom(after.findings, before.findings)
+  };
+}
+
+function direction(change: number): ComparisonMetricDelta["improved"] {
+  return change > 0 ? "better" : change < 0 ? "worse" : "unchanged";
+}
+
+function measurement(
+  key: string, label: string, labelZh: string, before?: number, after?: number,
+  unit = "", higherIsBetter = true, deltaUnit = unit
+): ComparisonMetricDelta {
+  const change = delta(before, after);
+  return {
+    key, label, labelZh, before: formatNumber(before, unit), after: formatNumber(after, unit),
+    deltaText: formatNumber(change, deltaUnit, true),
+    improved: direction((change ?? 0) * (higherIsBetter ? 1 : -1))
+  };
+}
+
+// A change between two valid configurations (e.g. fq_codel and cake) is neutral.
+function configuration<T>(
+  key: string, label: string, labelZh: string, before: T | undefined, after: T | undefined,
+  good: (value: T) => boolean, display: (value: T) => string = String
+): ComparisonMetricDelta {
+  const a = before === undefined ? "—" : display(before);
+  const b = after === undefined ? "—" : display(after);
+  const known = before !== undefined && after !== undefined;
+  return {
+    key, label, labelZh, before: a, after: b, deltaText: known && a !== b ? `${a} → ${b}` : "—",
+    improved: known ? direction(Number(good(after)) - Number(good(before))) : "unchanged"
+  };
+}
+
+function lossPercent(plan: OptimizationPlan): number | undefined {
+  return plan.probe.ipv4?.sent || plan.probe.ipv6?.sent ? plan.summary.lossRate * 100 : undefined;
+}
+
+function routerMetrics(before: RouterPlan, after: RouterPlan): ComparisonMetricDelta[] {
+  const a = before.snapshot, b = after.snapshot;
+  const side = (plan: RouterPlan) => plan.snapshot.isSideRouter ?? plan.profile.role === "side-router";
+  const bothSide = side(before) && side(after);
+  const table = (s: RouterSystemSnapshot) => s.conntrackMax === undefined ? undefined : s;
+  return [
+    configuration("routerMtuFix", "Router mtu_fix", "路由器 MSS 钳制", a.mtuFixEnabled, b.mtuFixEnabled,
+      enabled => enabled, enabled => enabled ? "1" : "0"),
+    configuration("routerRpFilter", "Router rp_filter", "路由器反向路径检查", a.rpFilter, b.rpFilter,
+      value => !bothSide || value !== 1),
+    configuration("routerConntrack", "Router conntrack (used / max)", "路由器连接跟踪（已用 / 上限）", table(a), table(b),
+      value => !hasConntrackPressure(value), value => `${value.conntrackCount ?? "—"} / ${value.conntrackMax}`),
+    configuration("routerConntrackTimeout", "Established TCP timeout", "已建立 TCP 连接超时",
+      a.conntrackTcpEstablished, b.conntrackTcpEstablished, seconds => seconds >= 600, seconds => seconds + " s"),
+    configuration("routerQdisc", "Router qdisc", "路由器队列", a.defaultQdisc, b.defaultQdisc, isFairQueue)
+  ];
+}
+
+/**
+ * Compare observed state, keeping proposed changes out of the measured values.
+ * @throws TypeError if a selected device lacks a before or after plan.
+ */
+export function buildTuningComparison(params: {
+  mode: TuningMode;
+  beforeVps?: OptimizationPlan;
+  afterVps?: OptimizationPlan;
+  beforeRouter?: RouterPlan;
+  afterRouter?: RouterPlan;
+  backups?: TuningComparisonReport["backups"];
+  timestamp?: string;
+}): TuningComparisonReport {
+  const { mode } = params;
+  const beforeVps = mode === "router-only" ? undefined : params.beforeVps;
+  const afterVps = mode === "router-only" ? undefined : params.afterVps;
+  const beforeRouter = mode === "vps-only" ? undefined : params.beforeRouter;
+  const afterRouter = mode === "vps-only" ? undefined : params.afterRouter;
+  const beforeScore = tuningScore(mode, beforeVps, beforeRouter);
+  const afterScore = tuningScore(mode, afterVps, afterRouter);
+  const scoreDelta = afterScore - beforeScore;
+  const vpsDiff = beforeVps && afterVps ? diffPlans(beforeVps, afterVps) : undefined;
+  const routerResolved = absentFrom(beforeRouter?.findings ?? [], afterRouter?.findings ?? []);
+  const resolvedFindings = [...(vpsDiff?.resolvedFindings ?? []), ...routerResolved];
+  const remainingFindings = [...(afterVps?.findings ?? []), ...(afterRouter?.findings ?? [])];
+  const metrics = [measurement("score", "Score", "评分", beforeScore, afterScore)];
+  if (beforeVps && afterVps) {
+    const a = beforeVps.summary, b = afterVps.summary;
+    metrics.push(
+      measurement("p50", "P50 RTT", "P50 往返时延", a.effectiveRttMs, b.effectiveRttMs, " ms", false),
+      measurement("p95", "P95 RTT", "P95 往返时延", a.p95RttMs, b.p95RttMs, " ms", false),
+      measurement("jitter", "Jitter", "抖动", a.jitterMs, b.jitterMs, " ms", false),
+      measurement("loss", "Packet loss", "丢包率", lossPercent(beforeVps), lossPercent(afterVps), "%", false, " pp")
+    );
+  }
+  metrics.push(measurement("mtu", "Effective MTU", "有效 MTU",
+    measuredPathMtu(beforeVps, beforeRouter?.snapshot), measuredPathMtu(afterVps, afterRouter?.snapshot)));
+  if (beforeVps && afterVps) {
+    const a = beforeVps.probe.remote, b = afterVps.probe.remote;
+    metrics.push(
+      configuration("vpsBbr", "VPS BBR", "VPS 拥塞控制", a?.congestionControl, b?.congestionControl, cc => cc === "bbr"),
+      measurement("vpsSwap", "VPS swap", "VPS 交换空间", a?.swapMb, b?.swapMb, " MiB")
+    );
+  }
+  if (beforeRouter && afterRouter) metrics.push(...routerMetrics(beforeRouter, afterRouter));
+  const scores = `${beforeScore} → ${afterScore} (${formatNumber(scoreDelta, "", true)})`;
+  return {
+    mode, timestamp: params.timestamp ?? new Date().toISOString(),
+    beforeScore, afterScore, scoreDelta, beforeGrade: grade(beforeScore), afterGrade: grade(afterScore),
+    metrics, ...(vpsDiff && { vpsDiff }), routerResolvedCount: routerResolved.length,
+    vpsResolvedCount: vpsDiff?.resolvedFindings.length ?? 0, resolvedFindings, remainingFindings,
+    backups: { ...params.backups },
+    summaryText: `Score ${scores}, with ${resolvedFindings.length} resolved and ${remainingFindings.length} remaining.`,
+    summaryTextZh: `评分 ${scores}，已解决 ${resolvedFindings.length} 项，仍有 ${remainingFindings.length} 项待处理。`
   };
 }
