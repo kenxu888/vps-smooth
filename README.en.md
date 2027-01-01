@@ -97,7 +97,16 @@ npm run test:release  # 26 packaging/archive/SEA/guide tests (800 / 800 total)
 npm run check:bundle  # Verify byte-for-byte deterministic packages/action/dist/action.cjs
 ```
 
-## License & Community
+## License, Community & Support
 
 - Licensed under the [MIT License](./LICENSE) · [CONTRIBUTING.md](./CONTRIBUTING.md)
 - Community Friend Link: **[LINUX DO](https://linux.do/)**
+
+<details>
+<summary>☕ Support the Author (Optional · WeChat Pay)</summary>
+<br/>
+<p align="center">This project is 100% free and open source under the MIT License. If VPS Smooth helped speed up your VPS or router, a GitHub Star ⭐ is already awesome — and buying the author a coffee is always appreciated!</p>
+<div align="center">
+  <img src="docs/assets/sponsor-wechat.png" alt="WeChat Sponsor QR" width="240" />
+</div>
+</details>

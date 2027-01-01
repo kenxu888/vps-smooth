@@ -202,3 +202,17 @@ npm run check:bundle  # 校验 packages/action/dist/action.cjs 确定性一致
 - 参与贡献：欢迎阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 提交 Issue 或 PR
 - 开源协议：[MIT License](./LICENSE)
 - 友情链接：**[LINUX DO — 新的理想型社区](https://linux.do/)**
+
+---
+
+## 请作者喝杯咖啡（可选）
+
+本项目永久免费开源（MIT License），零付费墙、零遥测。如果 **VPS Smooth** 帮你把甲骨文 VPS 或家里旁软路由调丝滑了，欢迎右上角点个 **Star ⭐** 支持；如果愿意请作者喝杯咖啡，非常感谢！
+
+<details>
+<summary>☕ 展开微信赞赏码（WeChat Pay）</summary>
+<br/>
+<div align="center">
+  <img src="docs/assets/sponsor-wechat.png" alt="微信赞赏码" width="240" />
+</div>
+</details>
