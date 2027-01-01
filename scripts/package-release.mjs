@@ -77,20 +77,61 @@ exec ${command} ui "$@"
   return files;
 }
 
-function readme(target, version, starters) {
+export function readme(target, version, starters) {
   const portable = target === "portable";
   const cli = portable ? "node vps-smooth.cjs" : target === "win-x64" ? ".\\vps-smooth.exe" : "./vps-smooth";
   const mac = portable || target.startsWith("macos-");
+  const systems = {
+    "Start-Workbench.bat": "Windows",
+    "Start-Workbench.command": "macOS",
+    "start-workbench.sh": "Linux"
+  };
   return `VPS Smooth ${version}
+快速入门与安全指南 / Quick Start & Safety Guide
 
+1. 启动本地工作台 / Launch the local workbench
+请将整个压缩包解压到独立文件夹，再双击对应系统的启动器。
+${portable ? "便携版需要 Node.js 22 或更高版本，请确保可在终端运行 node。" : "已内置 Node.js，无需另行安装。"}
 Extract the entire archive into its own folder.
 ${portable ? "Install Node.js 22 or later and make sure node is on PATH." : "Node.js is included."}
 Start the local workbench with the launcher for your system.
-${starters.map(({ name }) => "  " + name).join("\n")}
+Double-click the matching file below.
+${starters.map(({ name }) => "  " + systems[name].padEnd(10) + name).join("\n")}
+${portable || target === "linux-x64" ? "Linux 也可在解压目录运行以下命令 / On Linux you can also run\n  sh ./start-workbench.sh\n" : ""}
+工作台自动跟随系统语言，中文系统默认以简体中文启动。
+The workbench follows the OS language and opens in Simplified Chinese on Chinese systems.
 
+2. 连接设备 / Connect your devices
+输入主机、端口和用户名。可选择本机免密 SSH Agent、私钥文件或密码。
+密码仅驻留内存，绝不落盘。
+Enter the host, port and username. Choose your local SSH Agent for passwordless
+access, a private key file or a password. Passwords stay in memory and are never written to disk.
+
+3. 选择调优模式 / Choose a tuning mode
+  仅调 VPS / VPS only
+  仅调 OpenWrt·ImmortalWrt 旁软路由 / OpenWrt or ImmortalWrt side router only
+  双端联动优调 / Dual-sync (router first, then VPS)
+请先预览脚本，确认目标设备和改动后再应用。
+Preview the scripts and confirm the targets and changes before applying.
+
+4. 验收与回滚 / Verification and rollback
+调优后必须通过内网和外网连通性检查，任一检查失败即触发自动回滚。
+查看完整的调优前后对比报告，核对所有原有问题、检查结果和备份路径。
+需要恢复时可一键回滚。若自动回滚失败，请检查设备和备份后再继续。
+Post-tuning Intranet and Internet connectivity checks are mandatory.
+Failure of either check triggers automatic rollback. Review the full before/after
+comparison report for all pre-tuning issues, check results and backup paths.
+Use one-click rollback to restore a backup. If automatic rollback fails, inspect
+the devices and backups before continuing.
+
+命令行帮助 / CLI help
+在解压目录打开终端并运行以下命令。
 For command-line help, open a terminal in this folder and run
   ${cli} --help
 ${mac ? `
+macOS Gatekeeper
+若启动器被拦截，请先对照 SHA256SUMS.txt 校验压缩包。仅在确认来源可信后，
+在解压目录内运行下方命令。
 If macOS Gatekeeper blocks the launcher, first verify the archive against
 SHA256SUMS.txt. Only for a trusted download, run this inside the extracted folder
   xattr -dr com.apple.quarantine .

@@ -1,14 +1,15 @@
 import {
   analyzeDualSyncPlan, analyzeLinkAndPlan, analyzeRouterAndPlan, buildTuningComparison, CORE_VERSION,
-  type AnalyzePlanOptions, type Locale, type RouterProfileId, type TuningMode
+  evaluateConnectivityVerification, type AnalyzePlanOptions, type ConnectivityVerificationReport,
+  type Locale, type RouterProfileId, type TuningMode
 } from "@vps-smooth/core";
 import {
   generateDualOptimizationBundle, generateOptimizationBundle, generateRollbackScript,
   generateRouterBundle, generateRouterRollbackScript, type BundleSafetyCheck
 } from "@vps-smooth/generator";
 import {
-  executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, probeHost,
-  type RemoteScriptResult, type SshConnectionInput
+  executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, probeHost, verifyPostTuningConnectivity,
+  type PostTuningVerifyOptions, type RemoteScriptResult, type SshConnectionInput
 } from "@vps-smooth/probe";
 
 export interface TuningDependencies {
@@ -16,6 +17,7 @@ export interface TuningDependencies {
   inspectRemoteViaSsh?: typeof inspectRemoteViaSsh;
   inspectRouterViaSsh?: typeof inspectRouterViaSsh;
   executeRemoteScript?: typeof executeRemoteScript;
+  verifyPostTuningConnectivity?: typeof verifyPostTuningConnectivity;
 }
 
 export interface TuningRequest {
@@ -58,6 +60,31 @@ async function recheck<T>(measure: () => Promise<T>) {
 
 type Execute = (conn: SshConnectionInput, script: string, shell: "bash" | "sh") => Promise<RemoteScriptResult>;
 
+// A partial apply or an unavailable verifier cannot establish either guarantee.
+function unverified(reason: "vps-apply-failed" | "verifier-unavailable") {
+  const vpsApplyFailed = reason === "vps-apply-failed";
+  return evaluateConnectivityVerification((["intranet", "internet"] as const).map(scope => ({
+    id: scope + "-unverified", scope, target: vpsApplyFailed ? "vps" : "local", passed: false,
+    label: vpsApplyFailed ? "Verification skipped because VPS tuning failed" : "Verification unavailable",
+    labelZh: vpsApplyFailed ? "VPS 调优失败，未执行验收" : "无法执行连通性验收"
+  })));
+}
+
+async function ensureDelivery<T extends Record<string, RemoteScriptResult>>(
+  connectivity: ConnectivityVerificationReport, restore: () => Promise<T>
+) {
+  if (connectivity.allPassed) return { ok: true, connectivity } as const;
+  const executions = await restore();
+  const rollbackSucceeded = Object.values(executions).every(exec => exec.ok);
+  const finalConnectivity = evaluateConnectivityVerification(connectivity.checks, {
+    autoRolledBack: true, rollbackSucceeded, checkedAt: connectivity.checkedAt
+  });
+  return {
+    ...executions, ok: false, autoRolledBack: true, rollbackSucceeded,
+    connectivity: finalConnectivity, error: finalConnectivity.summaryText
+  } as const;
+}
+
 async function rollback(request: TuningRequest, execute: Execute) {
   const { mode, locale, vpsConn, routerConn, routerProfileId, analysis, dryRun } = request;
   // Both restore scripts read the latest backup on the target. Build minimal plans
@@ -90,6 +117,15 @@ export async function runTuning(request: TuningRequest, deps: TuningDependencies
   };
   if (request.rollback) return rollback(request, execute);
 
+  async function verify(options: PostTuningVerifyOptions) {
+    try {
+      return await (deps.verifyPostTuningConnectivity ?? verifyPostTuningConnectivity)(options);
+    } catch {
+      // Never leave a write in place or expose SSH diagnostics if verification throws.
+      return unverified("verifier-unavailable");
+    }
+  }
+
   const vpsOptions = { ...request.analysis, sshUser: vpsConn?.user };
   const bundleOptions = { locale, hardenSsh, applyFirewall };
   const inspectRouter = deps.inspectRouterViaSsh ?? inspectRouterViaSsh;
@@ -103,12 +139,17 @@ export async function runTuning(request: TuningRequest, deps: TuningDependencies
     requireSafe(bundle.safety);
     const exec = await execute(vpsConn, bundle.applyScript, "bash");
     if (!exec.ok) return { ok: false, exec, beforePlan, bundle, error: exec.error };
-    const afterPlan = await recheck(measure);
-    if (!afterPlan) return { ok: true, exec, beforePlan, bundle, comparisonError };
+    const delivery = await ensureDelivery(await verify({ mode, vpsConn }), async () => ({
+      rollbackExec: await execute(vpsConn, generateRollbackScript(beforePlan, { locale }), "bash")
+    }));
+    const result = { ...delivery, exec, beforePlan, bundle };
+    const afterPlan = (await recheck(measure)) ?? (delivery.ok ? undefined : beforePlan);
+    if (!afterPlan) return { ...result, comparisonError };
     const comparison = buildTuningComparison({
-      mode, beforeVps: beforePlan, afterVps: afterPlan, backups: { vpsBackupDir: exec.backupDir }
+      mode, beforeVps: beforePlan, afterVps: afterPlan, backups: { vpsBackupDir: exec.backupDir },
+      connectivity: delivery.connectivity, deliveryStatus: delivery.ok ? "verified-delivered" : undefined
     });
-    return { ok: true, exec, beforePlan, afterPlan, comparison, bundle };
+    return { ...result, afterPlan, comparison };
   }
 
   if (mode === "router-only" && routerConn) {
@@ -118,11 +159,16 @@ export async function runTuning(request: TuningRequest, deps: TuningDependencies
     if (dryRun) return { ok: true, dryRun, beforeRouter, routerBundle };
     requireSafe(routerBundle.safety);
     const exec = await execute(routerConn, routerBundle.routerApplyScript, "sh");
-    const afterRouter = await recheck(measure);
-    const result = { ok: exec.ok, exec, beforeRouter, routerBundle };
+    if (!exec.ok) return { ok: false, exec, beforeRouter, routerBundle, error: exec.error };
+    const delivery = await ensureDelivery(await verify({ mode, routerConn }), async () => ({
+      rollbackExec: await execute(routerConn, routerBundle.routerRollbackScript, "sh")
+    }));
+    const result = { ...delivery, exec, beforeRouter, routerBundle };
+    const afterRouter = (await recheck(measure)) ?? (delivery.ok ? undefined : beforeRouter);
     if (!afterRouter) return { ...result, comparisonError };
     const comparison = buildTuningComparison({
-      mode, beforeRouter, afterRouter, backups: { routerBackupDir: exec.backupDir }
+      mode, beforeRouter, afterRouter, backups: { routerBackupDir: exec.backupDir },
+      connectivity: delivery.connectivity, deliveryStatus: delivery.ok ? "verified-delivered" : undefined
     });
     return { ...result, afterRouter, comparison };
   }
@@ -137,14 +183,23 @@ export async function runTuning(request: TuningRequest, deps: TuningDependencies
     if (dryRun) return { ok: true, dryRun, beforeDual, dualBundle };
     requireSafe(dualBundle.safety);
     const routerExec = await execute(routerConn, dualBundle.router!.routerApplyScript, "sh");
+    if (!routerExec.ok) return { ok: false, routerExec, beforeDual, dualBundle, error: routerExec.error };
     const vpsExec = await execute(vpsConn, dualBundle.vps!.applyScript, "bash");
-    const afterDual = await recheck(measure);
-    const result = { ok: routerExec.ok && vpsExec.ok, routerExec, vpsExec, beforeDual, dualBundle };
+    const connectivity = vpsExec.ok ? await verify({ mode, vpsConn, routerConn }) : unverified("vps-apply-failed");
+    const delivery = await ensureDelivery(connectivity, async () => {
+      // Even a failed VPS script may have written changes. Keep its route up until recovery finishes.
+      const vpsRollbackExec = await execute(vpsConn, dualBundle.vps!.rollbackScript, "bash");
+      const routerRollbackExec = await execute(routerConn, dualBundle.router!.routerRollbackScript, "sh");
+      return { vpsRollbackExec, routerRollbackExec };
+    });
+    const result = { ...delivery, routerExec, vpsExec, beforeDual, dualBundle };
+    const afterDual = (await recheck(measure)) ?? (delivery.ok ? undefined : beforeDual);
     if (!afterDual) return { ...result, comparisonError };
     const comparison = buildTuningComparison({
       mode, beforeVps: beforeDual.vps, afterVps: afterDual.vps,
       beforeRouter: beforeDual.router, afterRouter: afterDual.router,
-      backups: { routerBackupDir: routerExec.backupDir, vpsBackupDir: vpsExec.backupDir }
+      backups: { routerBackupDir: routerExec.backupDir, vpsBackupDir: vpsExec.backupDir },
+      connectivity: delivery.connectivity, deliveryStatus: delivery.ok ? "verified-delivered" : undefined
     });
     return { ...result, afterDual, comparison };
   }

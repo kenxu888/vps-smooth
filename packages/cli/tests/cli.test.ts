@@ -2,11 +2,13 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  analyzeLinkAndPlan, createSimulatedProbe, RULE_CATALOG, type HostProbeReport, type OptimizationPlan
+  analyzeLinkAndPlan, createSimulatedProbe, RULE_CATALOG, type HostProbeReport, type OptimizationPlan,
+  type TuningComparisonReport
 } from "@vps-smooth/core";
 import { validateGeneratedBundle } from "@vps-smooth/generator";
 import { runCli, type CliOverrides } from "../src/cli.js";
 import { startUiServer, type UiServer } from "../src/ui.js";
+import { verification } from "./connectivity.js";
 import { loopback } from "./loopback.js";
 
 async function run(args: string[], deps: CliOverrides = {}) {
@@ -183,6 +185,7 @@ describe("runCli", () => {
     }));
     const deps = {
       probeHost: vi.fn(async () => report), inspectRemoteViaSsh: vi.fn(async () => ({ ramMb: 4096 })),
+      verifyPostTuningConnectivity: async () => verification(),
       executeRemoteScript
     };
     const args = ["tune", "dev@node.invalid", "--key", "vps-file", "--port", "2200", "--lang", "en"];
@@ -198,6 +201,55 @@ describe("runCli", () => {
       data.bundle.applyScript, { shell: "bash" });
     expect(data.comparison).toMatchObject({ mode: "vps-only", backups: { vpsBackupDir: "/backup/vps" } });
     expect(deps.probeHost).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(["en", "zh"] as const)("prints every check and pre-tuning issue in text and Markdown (%s)", async lang => {
+    const zh = lang === "zh";
+    const args = ["tune", "dev@node.invalid", "--mode=dual-sync", "--router", "root@router.invalid", "--yes", "--lang", lang];
+    for (const failed of [undefined, "internet"] as const) {
+      const render = (format: string) => run([...args, "--format", format], {
+        probeHost: async () => report,
+        inspectRemoteViaSsh: vi.fn().mockResolvedValueOnce({ congestionControl: "cubic" })
+          .mockResolvedValue({ congestionControl: failed ? "cubic" : "bbr" }),
+        inspectRouterViaSsh: async () => ({ isSideRouter: true, rpFilter: 1, mtuFixEnabled: false }),
+        executeRemoteScript: async () => ({ ok: true, exitCode: 0, stdout: "", stderr: "", durationMs: 1 }),
+        verifyPostTuningConnectivity: async () => verification(failed)
+      });
+      const comparison: TuningComparisonReport = JSON.parse((await render("json")).out).comparison;
+      expect(comparison.beforeIssues.length).toBeGreaterThan(1);
+      if (!failed) expect(comparison.beforeIssues.some(issue => issue.status === "resolved")).toBe(true);
+      const text = await render("text");
+      const markdown = await render("markdown");
+      for (const { code, out, err } of [text, markdown]) {
+        expect(code).toBe(failed ? 1 : 0);
+        expect(err).toBe("");
+        expect(out).toContain(zh ? comparison.connectivity!.summaryTextZh : comparison.connectivity!.summaryText);
+        expect(out).toContain(zh ? "SSH 连接" : "SSH access");
+        expect(out).toContain(zh ? "公网端点" : "Public endpoint");
+        for (const { finding } of comparison.beforeIssues) {
+          expect(out).toContain(finding.ruleId);
+          expect(out).toContain(zh ? finding.titleZh : finding.title);
+        }
+      }
+      expect(text.out).toContain(comparison.deliveryStatus);
+      if (failed) {
+        expect(text.out).toContain(zh ? "自动回滚 · VPS · 成功" : "Automatic rollback · VPS · OK");
+        expect(text.out).toContain(zh ? "自动回滚 · 路由器 · 成功" : "Automatic rollback · Router · OK");
+      }
+      expect(text.out).toContain(zh ? comparison.summaryTextZh : comparison.summaryText);
+      expect(text.out).toContain("PASS · " + (zh ? "内网" : "Intranet"));
+      expect(text.out).toContain((failed ? "FAIL" : "PASS") + " · " + (zh ? "外网" : "Internet"));
+      expect(text.out).toContain("0 ms");
+      expect(text.out).toContain("12.5 ms");
+      for (const { finding, status } of comparison.beforeIssues) {
+        const state = zh ? (status === "resolved" ? "已修复" : "仍需关注") : status;
+        expect(text.out).toContain([finding.ruleId, finding.severity, zh ? finding.titleZh : finding.title, state].join(" · "));
+      }
+      expect(markdown.out).toContain(zh ? "内外网连通性验收" : "Connectivity Verification");
+      expect(markdown.out).toContain(zh ? "优调前发现的问题清单" : "Issues Detected Before Tuning");
+      expect(markdown.out).toContain(zh ? "优调前后指标对比" : "Before vs After Metrics");
+      expect(markdown.out).toContain(failed ? (zh ? "失败" : "FAIL") : (zh ? "通过" : "PASS"));
+    }
   });
 
   it("keeps thrown SSH diagnostics off the terminal", async () => {

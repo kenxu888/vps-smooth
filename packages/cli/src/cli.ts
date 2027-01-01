@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   analyzeLinkAndPlan, analyzeRouterAndPlan, auditSshConfigText, auditSysctlText, formatComparisonMarkdown, formatComparisonText,
-  formatPlanMarkdown, formatPlanText, rankNodes, RULE_CATALOG,
+  formatPlanMarkdown, formatPlanText, formatTuningComparisonMarkdown, rankNodes, RULE_CATALOG,
   type AuditFinding, type HostProbeReport, type Locale, type OptimizationPlan, type RouterPlan, type Severity
 } from "@vps-smooth/core";
 import { generateSshConfig, sanitizeAlias } from "@vps-smooth/generator";
@@ -47,9 +47,12 @@ function renderRouter(plan: RouterPlan, format: Format, lang: Locale): string {
   ].join("\n");
 }
 
-function renderTuning(result: TuningResult, args: Extract<ParsedArgs, { command: "tune" }>): string {
+function renderTuning(tuning: TuningResult, args: Extract<ParsedArgs, { command: "tune" }>): string {
   const { mode, lang, dryRun, rollback } = args;
-  if (args.format === "json") return publicJson({ mode, dryRun, rollback, ...result }, 2);
+  const result = { mode, dryRun, rollback, ...tuning };
+  if (args.format === "json") return publicJson(result, 2);
+  const comparison = "comparison" in result ? result.comparison : undefined;
+  if (args.format === "markdown" && comparison) return formatTuningComparisonMarkdown(comparison, lang);
   const zh = lang === "zh";
   const action = rollback ? (zh ? "回滚" : "Rollback") : (zh ? "调优" : "Tuning");
   const lines = [action + " · " + mode];
@@ -77,8 +80,36 @@ function renderTuning(result: TuningResult, args: Extract<ParsedArgs, { command:
   if ("exec" in result) status(mode === "vps-only" ? "VPS" : router, result.exec);
   if ("routerExec" in result) status(router, result.routerExec);
   if ("vpsExec" in result) status("VPS", result.vpsExec);
-  if ("comparison" in result && result.comparison) {
-    lines.push(zh ? result.comparison.summaryTextZh : result.comparison.summaryText);
+  const restore = zh ? "自动回滚" : "Automatic rollback";
+  if ("rollbackExec" in result) status(restore, result.rollbackExec);
+  if ("vpsRollbackExec" in result) status(restore + " · VPS", result.vpsRollbackExec);
+  if ("routerRollbackExec" in result) status(restore + " · " + router, result.routerRollbackExec);
+  if (comparison) lines.push((zh ? "交付状态" : "Delivery status") + " · " + comparison.deliveryStatus);
+  const connectivity = comparison?.connectivity ?? ("connectivity" in result ? result.connectivity : undefined);
+  if (connectivity) {
+    lines.push(zh ? connectivity.summaryTextZh : connectivity.summaryText);
+    for (const check of connectivity.checks) {
+      const scope = check.scope === "intranet" ? (zh ? "内网" : "Intranet") : (zh ? "外网" : "Internet");
+      const latency = check.latencyMs === undefined ? "—" : Number(check.latencyMs.toFixed(2)) + " ms";
+      const detail = zh ? check.detailZh ?? check.detail : check.detail ?? check.detailZh;
+      lines.push([check.passed ? "PASS" : "FAIL", scope, check.target, zh ? check.labelZh : check.label,
+        latency, detail].filter(Boolean).join(" · "));
+    }
+  }
+  if (comparison) {
+    lines.push("", zh ? "优调前发现的问题清单" : "Issues detected before tuning");
+    if (!comparison.beforeIssues.length) lines.push(zh ? "未发现问题。" : "No issues detected.");
+    for (const { source, finding, status } of comparison.beforeIssues) {
+      const state = zh ? (status === "resolved" ? "已修复" : "仍需关注") : status;
+      lines.push([source === "vps" ? "VPS" : router, finding.ruleId, finding.severity,
+        zh ? finding.titleZh : finding.title, state].join(" · "));
+    }
+    lines.push("", zh ? "优调前后指标对比" : "Before vs after metrics");
+    for (const metric of comparison.metrics) {
+      lines.push((zh ? metric.labelZh : metric.label) + " · " + metric.before + " → " + metric.after +
+        " (" + metric.deltaText + ")");
+    }
+    lines.push(zh ? comparison.summaryTextZh : comparison.summaryText);
   }
   if ("comparisonError" in result && result.comparisonError) {
     lines.push(zh ? "无法获取调优后的测量结果。" : result.comparisonError);

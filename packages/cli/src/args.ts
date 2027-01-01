@@ -160,7 +160,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
   validatePort(port);
   const format = choice(get("format") ?? "text", ["text", "json", "markdown"]);
-  if ((command === "rules" || command === "tune") && format === "markdown") throw new Error("Expected text or json");
+  if (command === "rules" && format === "markdown") throw new Error("Expected text or json");
   const vpsProfile = command === "inspect-router" ? undefined : get("profile");
   const routerProfile = command === "inspect-router" ? get("profile") : get("router-profile");
   const profileId = vpsProfile ? choice(vpsProfile, VPS_PROFILES.map(p => p.id)) : undefined;
@@ -254,7 +254,7 @@ export function helpText(lang: Locale = detectOsLocale(), topic?: Command): stri
     const hints: Record<string, string> = {
       port: name === "ui" ? "0" : "22", count: name === "compare" ? "6" : "8", timeout: "3000",
       family: "4|6|both", profile: "<id>", bandwidth: "<mbps>", os: "windows|macos|linux",
-      format: name === "rules" || name === "tune" ? "text|json" : "text|json|markdown", lang: "zh|en", out: "<file>",
+      format: name === "rules" ? "text|json" : "text|json|markdown", lang: "zh|en", out: "<file>",
       config: "<path>", key: "<path>", mode: "vps-only|router-only|dual-sync", router: "<user@host>",
       "router-port": "22", "router-key": "<path>", "router-profile": "<id>",
       "fail-on": "error|warning|info|none", user: "ubuntu", alias: "<name>", "open-ports": "80,443",

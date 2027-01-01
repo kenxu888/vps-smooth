@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildStandalone } from "../build-standalone.mjs";
-import { buildSea, launchers, packageRelease } from "../package-release.mjs";
+import { buildSea, launchers, packageRelease, readme } from "../package-release.mjs";
 import { runProcess } from "../run-process.mjs";
 import { createTarGz } from "../tar.mjs";
 import { crc32, createZip } from "../zip.mjs";
@@ -248,6 +248,36 @@ console.log(JSON.stringify([CORE_VERSION, PROBE_VERSION, GENERATOR_VERSION, glob
 });
 
 describe("packaging and launchers", () => {
+  function expectGuide(guide: string, target: string) {
+    const portable = target === "portable";
+    const cli = portable ? "node vps-smooth.cjs" : target === "win-x64" ? ".\\vps-smooth.exe" : "./vps-smooth";
+    for (const phrase of [
+      "VPS Smooth " + version, "快速入门与安全指南", "Quick Start & Safety Guide",
+      "解压", "双击", "Extract the entire archive into its own folder.", "Double-click",
+      "中文系统默认以简体中文启动", "OS language", "Simplified Chinese",
+      "本机免密 SSH Agent", "私钥文件", "密码仅驻留内存，绝不落盘", "private key file", "never written to disk",
+      "仅调 VPS", "仅调 OpenWrt·ImmortalWrt 旁软路由", "双端联动优调", "VPS only", "side router only", "Dual-sync",
+      "内网和外网连通性检查", "自动回滚", "调优前后对比报告", "一键回滚",
+      "Intranet and Internet connectivity checks are mandatory", "automatic rollback", "before/after",
+      "all pre-tuning issues", "one-click rollback", cli + " --help",
+      portable ? "Node.js 22" : "Node.js is included."
+    ]) expect(guide).toContain(phrase);
+    for (const { name } of launchers("portable")) {
+      expect(guide.includes(name)).toBe(launchers(target).some(file => file.name === name));
+    }
+    if (portable || target.startsWith("macos-")) {
+      expect(guide).toContain("Gatekeeper");
+      expect(guide).toContain("SHA256SUMS.txt. Only for a trusted download");
+      expect(guide).toContain("xattr -dr com.apple.quarantine .");
+    } else {
+      expect(guide).not.toContain("xattr");
+    }
+  }
+
+  it.each(["win-x64", "macos-arm64", "macos-x64", "linux-x64"])("includes a bilingual safety guide for %s", target => {
+    expectGuide(readme(target, version, launchers(target)), target);
+  });
+
   it("builds a fresh portable ZIP, extracts it into a path with spaces and starts the workbench", () => {
     const root = fixture();
     put(root, "dist/standalone/vps-smooth.cjs", "stale");
@@ -263,11 +293,7 @@ describe("packaging and launchers", () => {
     extract(out, entries);
     const dir = join(out, folder);
     expect(text(join(dir, "LICENSE"))).toBe("Test license\n");
-    const readme = text(join(dir, "README.txt"));
-    expect(readme).toContain("VPS Smooth " + version);
-    expect(readme).toContain("Node.js 22");
-    expect(readme).toContain("Gatekeeper");
-    expect(readme).toContain("xattr -dr com.apple.quarantine .");
+    expectGuide(text(join(dir, "README.txt")), "portable");
     expect(node(out, join(dir, "vps-smooth.cjs"), "--version")).toBe("VPS Smooth v" + version);
     const bat = text(join(dir, "Start-Workbench.bat"));
     expect(bat).toContain('node "%~dp0vps-smooth.cjs" ui %*');
@@ -371,6 +397,7 @@ describe("packaging and launchers", () => {
       const out = scratch();
       extract(out, entries);
       const program = join(out, binary);
+      expectGuide(text(join(out, name, "README.txt")), host);
       expect(runProcess(program, ["--version"], out).trim()).toBe("VPS Smooth v" + version);
       expect(JSON.parse(runProcess(program, ["ui"], out)).web).toEqual(assets);
       if (process.platform === "darwin") runProcess("codesign", ["--verify", program], out);

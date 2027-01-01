@@ -4,7 +4,7 @@ import { ROUTER_PROFILES, VPS_PROFILES, type HostProbeReport, type Locale } from
 import { sanitizeAlias } from "@vps-smooth/generator";
 import {
   applyLocalSshConfig, executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, parseTargetSpec, probeHost, probeMany,
-  removeLocalSshConfig, validateCount, validateHost, validatePort, validateSshConnection,
+  removeLocalSshConfig, validateCount, validateHost, validatePort, validateSshConnection, verifyPostTuningConnectivity,
   type ProbeHostOptions, type SshConnectionInput
 } from "@vps-smooth/probe";
 import { choice, CLI_VERSION, defaultOs, detectOsLocale, loopbackHost } from "./args.js";
@@ -122,6 +122,8 @@ function protectSsh(deps: UiDependencies, data: Record<string, unknown>): UiDepe
     ...deps,
     inspectRemoteViaSsh: async conn => scrub(await (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)(conn)),
     inspectRouterViaSsh: async conn => scrub(await (deps.inspectRouterViaSsh ?? inspectRouterViaSsh)(conn)),
+    verifyPostTuningConnectivity: async options =>
+      scrub(await (deps.verifyPostTuningConnectivity ?? verifyPostTuningConnectivity)(options)),
     executeRemoteScript: async (conn, script, options) =>
       scrub(await (deps.executeRemoteScript ?? executeRemoteScript)(conn, script, options))
   };
@@ -255,6 +257,7 @@ export async function startUiServer(options: UiOptions = {}): Promise<UiServer> 
     try {
       const data = await readBody(req);
       if (!postRoutes.has(path)) return json(res, 404, { ok: false, error: "Not found" });
+      // A completed auto-rollback carries an ok: false comparison for the workbench.
       json(res, 200, await liveApi(path, data, protectSsh(options, data), defaultLocale));
     } catch (error) {
       req.resume();

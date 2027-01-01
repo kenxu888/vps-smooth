@@ -23,6 +23,7 @@ describe("parseArgs", () => {
       expect(help).toContain("--fail-on error|warning|info|none");
       expect(help).toContain("--mode vps-only|router-only|dual-sync");
       expect(help).toContain("--yes");
+      expect(helpText(lang, "tune")).toContain("--format text|json|markdown");
       expect(helpText(lang, "inspect-router")).toContain("openwrt-arm-side");
       expect(helpText(lang, "inspect-router")).not.toContain("generic-4g");
     }
@@ -66,6 +67,7 @@ describe("parseArgs", () => {
       .toMatchObject({ conn: { user: "root", host: "::1", port: 22, keyPath: "file", authMode: "key" },
         routerProfileId: "linux-gateway" });
     expect(parseArgs(["tune", "dev@node.invalid"])).toMatchObject({ mode: "vps-only", dryRun: true, rollback: false });
+    expect(parseArgs(["tune", "dev@node.invalid", "--format", "markdown"])).toMatchObject({ format: "markdown" });
     expect(parseArgs(["tune", "root@router.invalid", "--mode", "router-only", "--port", "2200", "--rollback"]))
       .toMatchObject({ routerConn: { host: "router.invalid", port: 2200 }, dryRun: true, rollback: true });
     expect(parseArgs(["tune", "dev@node.invalid", "--mode", "dual-sync", "--router", "root@router.invalid",
@@ -104,7 +106,7 @@ describe("parseArgs", () => {
 
   it.each([
     "apply-ssh a --alias *", "apply-ssh a --remove=true", "inspect-router a", "inspect-router root@a --profile generic-1g",
-    "tune dev@a --mode dual-sync", "tune dev@a --mode fast", "tune dev@a --format markdown", "tune dev@a --yes=false",
+    "tune dev@a --mode dual-sync", "tune dev@a --mode fast", "tune dev@a --format xml", "tune dev@a --yes=false",
     "tune dev@a --yes --dry-run", "tune dev@a --router root@b", "tune dev@a --mode router-only --router-port 0",
     "tune dev@a --mode dual-sync --router b", "tune dev@a --mode router-only --router-profile generic-1g",
     "other", "probe", "probe a b", "compare a", "compare a [::1]:0", "plan a --open-ports 80,0",
