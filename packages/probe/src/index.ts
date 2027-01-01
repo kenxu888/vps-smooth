@@ -19,4 +19,9 @@ export {
 } from "./ssh-auth.js";
 export { ROUTER_INSPECT_SCRIPT, parseRouterSnapshot, inspectRouterViaSsh } from "./router-inspect.js";
 export { executeRemoteScript, type RemoteScriptResult } from "./remote-exec.js";
+export {
+  DEFAULT_INTERNET_ENDPOINTS, ROUTER_CONNECTIVITY_CHECK_SCRIPT, VPS_CONNECTIVITY_CHECK_SCRIPT,
+  defaultTcpCheck, parseKeyValueOutput, verifyPostTuningConnectivity,
+  type InternetEndpoint, type PostTuningVerifyOptions, type TcpReachabilityCheck
+} from "./connectivity.js";
 export { applyLocalSshConfig, removeLocalSshConfig, type LocalSshConfigResult } from "./local-ssh-config.js";
