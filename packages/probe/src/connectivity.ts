@@ -105,7 +105,8 @@ outbound=$( {
   probe 'ICMP 8.8.8.8' ping -c 1 -W 3 8.8.8.8 &
   probe 'ICMP 223.5.5.5' ping -c 1 -W 3 223.5.5.5 &
   probe 'TCP 1.1.1.1:53' nc -z -w 3 1.1.1.1 53 &
-  probe 'TCP 1.1.1.1:53' timeout 3 bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' &
+  probe 'TCP 8.8.8.8:53' nc -z -w 3 8.8.8.8 53 &
+  probe 'HTTPS 1.1.1.1' curl -sS --connect-timeout 3 -o /dev/null https://1.1.1.1 &
   wait
 } | head -n 1 )
 if [ -n "$outbound" ]; then

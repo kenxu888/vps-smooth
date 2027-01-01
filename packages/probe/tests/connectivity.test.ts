@@ -282,13 +282,15 @@ describe("remote verification scripts", () => {
     expect(ROUTER_CONNECTIVITY_CHECK_SCRIPT).toContain("uci -q get network.lan.ipaddr");
     expect(ROUTER_CONNECTIVITY_CHECK_SCRIPT).toContain("ping -c 1 -W 3 119.29.29.29");
     expect(ROUTER_CONNECTIVITY_CHECK_SCRIPT).toContain("nc -z -w 3 223.5.5.5 53");
-    expect(VPS_CONNECTIVITY_CHECK_SCRIPT).toContain("bash -c 'exec 3<>/dev/tcp/1.1.1.1/53'");
+    expect(VPS_CONNECTIVITY_CHECK_SCRIPT).toContain("nc -z -w 3 8.8.8.8 53");
+    expect(VPS_CONNECTIVITY_CHECK_SCRIPT).toContain("curl -sS --connect-timeout 3 -o /dev/null https://1.1.1.1");
+    expect(VPS_CONNECTIVITY_CHECK_SCRIPT).not.toContain("/dev/tcp/");
   });
 
   const hasSh = spawnSync("sh", ["-n"], { input: "", windowsHide: true }).status === 0;
   function execute(script: string, fixture: string) {
     // All network and system commands are shell functions. Only text filters run locally.
-    const stubs = ["ip", "route", "uci", "ss", "netstat", "ping", "nc", "timeout", "bash"]
+    const stubs = ["ip", "route", "uci", "ss", "netstat", "ping", "nc", "curl", "timeout", "bash"]
       .map(name => `${name}() { return 1; }`).join("\n");
     return parseKeyValueOutput(execFileSync("sh", ["-s"], {
       input: [stubs, fixture, script].join("\n"), encoding: "utf8", windowsHide: true, timeout: 5000
