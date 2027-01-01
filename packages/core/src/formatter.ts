@@ -1,11 +1,49 @@
 import type {
-  AuditFinding, LinkSummary, Locale, MultiNodeComparison, OptimizationPlan, PlanDiffReport, TuningComparisonReport
+  AuditFinding, LinkDuplex, LinkSummary, Locale, MultiNodeComparison, OptimizationPlan, PlanDiffReport, TuningComparisonReport
 } from "./types.js";
 
 export function formatNumber(value: number | undefined, unit = "", signed = false): string {
   if (value === undefined) return "—";
   const rounded = Number(value.toFixed(2));
   return (signed && rounded > 0 ? "+" : "") + rounded + unit;
+}
+
+export function formatUptime(seconds: number | undefined, locale: Locale = "zh"): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return "—";
+  const zh = locale === "zh";
+  if (seconds < 60) return zh ? `${Math.floor(seconds)} 秒` : `${Math.floor(seconds)}s`;
+
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor(seconds / 3600) % 24;
+  const minutes = Math.floor(seconds / 60) % 60;
+  const parts: string[] = [];
+  if (days) parts.push(zh ? `${days} 天` : `${days}d`);
+  if (hours) parts.push(zh ? `${hours} 小时` : `${hours}h`);
+  if (!days && minutes) parts.push(zh ? `${minutes} 分钟` : `${minutes}m`);
+  return parts.join(" ");
+}
+
+const virtualNicDriver = /^(?:virtio|vif|veth|hv_netvsc|vmxnet|ena|gve)(?:$|[_-]|\d)/i;
+
+export function formatLinkSpeed(
+  speedMbps: number | undefined, duplex: LinkDuplex | undefined, nicDriver: string | undefined, locale: Locale = "zh"
+): string {
+  const zh = locale === "zh";
+  if (speedMbps === undefined && virtualNicDriver.test(nicDriver?.trim() ?? "")) {
+    return zh ? "虚拟网卡（云平台动态分配）" : "Virtual NIC (hypervisor-managed)";
+  }
+  if (speedMbps === undefined || !Number.isFinite(speedMbps) || speedMbps <= 0) {
+    return zh ? "未上报" : "Not reported";
+  }
+
+  let speed = `${speedMbps} Mbps`;
+  if (speedMbps >= 1000) {
+    const gbps = `${speedMbps / 1000} Gbps`;
+    speed = speedMbps < 10000 ? `${gbps} (${speed})` : gbps;
+  }
+  if (duplex === "full") return speed + (zh ? " · 全双工" : " · Full duplex");
+  if (duplex === "half") return speed + (zh ? " · 半双工" : " · Half duplex");
+  return speed;
 }
 
 function report(locale: Locale, markdown: boolean) {

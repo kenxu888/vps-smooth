@@ -12,6 +12,7 @@ export { rankNodes, diffPlans, buildTuningComparison, evaluateConnectivityVerifi
 export { PRESET_SCENARIOS, ROUTER_PRESETS, createSimulatedProbe } from "./presets.js";
 export type { PresetScenario, RouterPreset, SimulatedProbeParams, SimulatedStack } from "./presets.js";
 export {
+  formatUptime, formatLinkSpeed,
   formatPlanText, formatPlanMarkdown, formatPlanJson, formatComparisonText,
   formatComparisonMarkdown, formatDiffText, formatDiffMarkdown, formatTuningComparisonMarkdown
 } from "./formatter.js";
