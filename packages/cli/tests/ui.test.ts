@@ -29,7 +29,7 @@ function post(ui: UiServer, path: string, data: unknown, origin: string | null =
 }
 
 const report = createSimulatedProbe({ host: "node.invalid", sampleCount: 2 });
-const routes = ["probe", "probe-many", "inspect", "inspect-router", "apply-ssh-config", "remove-ssh-config",
+const routes = ["probe", "probe-many", "inspect", "inspect-router", "pick-key", "apply-ssh-config", "remove-ssh-config",
   "tune-vps", "tune-router", "tune-dual", "rollback-vps", "rollback-router", "rollback-dual"].map(s => "/api/" + s);
 const vpsConn = { host: report.host, user: "dev", port: 22, authMode: "password", password: randomUUID() } as const;
 const routerConn = { host: "router.invalid", user: "root", port: 2222, authMode: "password", password: randomUUID() } as const;
@@ -138,6 +138,40 @@ describe("loopback workbench", () => {
     expect(inspectRemoteViaSsh).toHaveBeenCalledWith(options);
     expect((await post(ui, "/api/inspect", { ...options, user: "-bad" })).status).toBe(400);
     expect(inspectRemoteViaSsh).toHaveBeenCalledOnce();
+  });
+
+  it("returns only the selected path and uses the server locale for the VPS picker by default", async () => {
+    const path = String.raw`C:\SSH Keys\oci.key`;
+    const pickLocalKeyFile = vi.fn(async () => ({ canceled: false, path, extra: "ignored" }));
+    const ui = await listen({ lang: "zh", pickLocalKeyFile });
+    expect(await api(ui, "pick-key", { title: "ignored" })).toEqual({ ok: true, canceled: false, path });
+    expect(pickLocalKeyFile).toHaveBeenCalledExactlyOnceWith({ locale: "zh", title: "选择 VPS SSH 私钥文件" });
+  });
+
+  it("omits the path when the localized router picker is canceled", async () => {
+    const pickLocalKeyFile = vi.fn(async () => ({ canceled: true }));
+    const ui = await listen({ lang: "zh", pickLocalKeyFile });
+    expect(await api(ui, "pick-key", { locale: "en", device: "router" })).toEqual({ ok: true, canceled: true });
+    expect(pickLocalKeyFile).toHaveBeenCalledExactlyOnceWith({ locale: "en", title: "Select router SSH private key file" });
+  });
+
+  it("rejects invalid picker options before opening a dialog", async () => {
+    const pickLocalKeyFile = vi.fn();
+    const ui = await listen({ pickLocalKeyFile });
+    for (const input of [{ locale: "fr" }, { locale: null }, { device: "desktop" }, { device: 1 }]) {
+      await api(ui, "pick-key", input, 400);
+    }
+    expect(pickLocalKeyFile).not.toHaveBeenCalled();
+  });
+
+  it("normalizes Windows Copy as path quotes before SSH inspection", async () => {
+    const inspectRemoteViaSsh = vi.fn(async () => ({ ramMb: 4096 }));
+    const ui = await listen({ inspectRemoteViaSsh });
+    const keyPath = String.raw`C:\Users\demo\.ssh\oci.key`;
+    const conn = { host: "node.invalid", user: "dev", port: 22, authMode: "key" };
+    expect(await api(ui, "inspect", { ...conn, keyPath: `"${keyPath}"` })).toEqual({ ok: true, snapshot: { ramMb: 4096 } });
+    await api(ui, "inspect", { ...conn, keyPath: '"  "' }, 400);
+    expect(inspectRemoteViaSsh).toHaveBeenCalledExactlyOnceWith({ ...conn, keyPath });
   });
 
   it("passes only the managed alias and block to the local config handlers", async () => {
@@ -429,7 +463,8 @@ describe("loopback workbench", () => {
       await expect(listen({ host })).rejects.toThrow(/loopback/i);
     }
     const probeHost = vi.fn(async () => report);
-    const ui = await listen({ probeHost });
+    const pickLocalKeyFile = vi.fn();
+    const ui = await listen({ probeHost, pickLocalKeyFile });
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const req = request(ui.url, { headers: { Host: "evil.example:" + ui.port } }, res => {
         res.resume();
@@ -448,10 +483,12 @@ describe("loopback workbench", () => {
       }
     }
     expect(probeHost).not.toHaveBeenCalled();
+    expect(pickLocalKeyFile).not.toHaveBeenCalled();
   });
 
   it("requires an allowed Host even when the Origin matches and accepts the exact localhost pair", async () => {
-    const ui = await listen({ inspectRouterViaSsh: async () => router });
+    const pickLocalKeyFile = vi.fn();
+    const ui = await listen({ inspectRouterViaSsh: async () => router, pickLocalKeyFile });
     function send(path: string, host: string) {
       return new Promise<number | undefined>((resolve, reject) => {
         const req = request(new URL(path, ui.url), { method: "POST", headers: { Host: host, Origin: "http://" + host } }, res => {
@@ -463,6 +500,7 @@ describe("loopback workbench", () => {
       });
     }
     for (const path of routes) expect(await send(path, "localhost.invalid:" + ui.port)).toBe(403);
+    expect(pickLocalKeyFile).not.toHaveBeenCalled();
     expect(await send("/api/inspect-router", "localhost:" + ui.port)).toBe(200);
   });
 

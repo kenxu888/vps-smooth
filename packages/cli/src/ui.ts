@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { ROUTER_PROFILES, VPS_PROFILES, type HostProbeReport, type Locale } from "@vps-smooth/core";
 import { sanitizeAlias } from "@vps-smooth/generator";
 import {
-  applyLocalSshConfig, executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, parseTargetSpec, probeHost, probeMany,
+  applyLocalSshConfig, executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, normalizeLocalKeyPath,
+  parseTargetSpec, pickLocalKeyFile, probeHost, probeMany,
   removeLocalSshConfig, validateCount, validateHost, validatePort, validateSshConnection, verifyPostTuningConnectivity,
   type ProbeHostOptions, type SshConnectionInput
 } from "@vps-smooth/probe";
@@ -14,6 +15,7 @@ import { runTuning, type TuningDependencies, type TuningRequest } from "./tuning
 
 export interface UiDependencies extends TuningDependencies {
   probeMany?: typeof probeMany;
+  pickLocalKeyFile?: typeof pickLocalKeyFile;
   applyLocalSshConfig?: typeof applyLocalSshConfig;
   removeLocalSshConfig?: typeof removeLocalSshConfig;
   openBrowser?: (url: string) => Promise<void> | void;
@@ -91,14 +93,15 @@ function connection(value: unknown): SshConnectionInput {
   const { user, keyPath, password, timeoutMs, strictHostKeyChecking } = value;
   const authMode = value.authMode === undefined ? undefined : choice(value.authMode, ["agent", "key", "password"]);
   if (user !== undefined && typeof user !== "string") throw new Error("Invalid SSH user");
-  if (keyPath !== undefined && (typeof keyPath !== "string" || !keyPath.trim() || /[\0\r\n]/.test(keyPath))) {
-    throw new Error("Invalid SSH key path");
-  }
   if (password !== undefined && typeof password !== "string") throw new Error("Invalid SSH credentials");
   // Only forward the connection fields, never request-controlled runner or script options.
   const conn: SshConnectionInput = { ...endpoint(value), user };
   if (authMode !== undefined) conn.authMode = authMode;
-  if (keyPath !== undefined) conn.keyPath = keyPath;
+  if (keyPath !== undefined) {
+    if (typeof keyPath !== "string" || /[\0\r\n]/.test(keyPath)) throw new Error("Invalid SSH key path");
+    conn.keyPath = normalizeLocalKeyPath(keyPath);
+    if (!conn.keyPath) throw new Error("Invalid SSH key path");
+  }
   if (password !== undefined) conn.password = password;
   if (timeoutMs !== undefined) conn.timeoutMs = fieldNumber(timeoutMs, 10000);
   if (strictHostKeyChecking !== undefined) {
@@ -162,7 +165,7 @@ function tuningRequest(path: string, item: Record<string, unknown>, defaultLocal
 }
 
 const postRoutes = new Set([
-  "/api/probe", "/api/probe-many", "/api/inspect", "/api/inspect-router",
+  "/api/probe", "/api/probe-many", "/api/inspect", "/api/inspect-router", "/api/pick-key",
   "/api/apply-ssh-config", "/api/remove-ssh-config", "/api/tune-vps", "/api/rollback-vps",
   "/api/tune-router", "/api/rollback-router", "/api/tune-dual", "/api/rollback-dual"
 ]);
@@ -183,6 +186,15 @@ async function liveApi(path: string, item: Record<string, unknown>, deps: UiDepe
       return probeTarget(target, count);
     });
     return { ok: true, reports: await (deps.probeMany ?? probeMany)(targets) };
+  }
+  if (path === "/api/pick-key") {
+    const locale = item.locale === undefined ? defaultLocale : choice(item.locale, ["zh", "en"]);
+    const device = item.device === undefined ? "vps" : choice(item.device, ["vps", "router"]);
+    const title = locale === "zh"
+      ? (device === "router" ? "选择路由器 SSH 私钥文件" : "选择 VPS SSH 私钥文件")
+      : (device === "router" ? "Select router SSH private key file" : "Select VPS SSH private key file");
+    const result = await (deps.pickLocalKeyFile ?? pickLocalKeyFile)({ locale, title });
+    return { ok: true, canceled: result.canceled, ...(result.path ? { path: result.path } : {}) };
   }
   if (path === "/api/inspect" || path === "/api/inspect-router") {
     const conn = connection(item);

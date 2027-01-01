@@ -78,6 +78,68 @@ describe("runCli", () => {
     expect(inspected.out).toContain("RAM · 4096 MiB");
   });
 
+  it("inspects a VPS with a quoted identity and displays its hardware and negotiated link", async () => {
+    const keyPath = String.raw`C:\SSH Keys\oci.key`;
+    const inspectRemoteViaSsh = vi.fn(async () => ({
+      distro: "Debian 13", cpuModel: "AMD EPYC 7B13", cpuCores: 4, uptimeSec: 93780,
+      ramUsedMb: 1024, ramMb: 4096, swapMb: 0, diskUsedPct: 25,
+      diskUsedGb: 12.5, diskTotalGb: 50, diskAvailGb: 35, netIface: "ens3",
+      linkSpeedMbps: 2500, linkDuplex: "full" as const
+    }));
+    const result = await run(["inspect", "dev@node.invalid", "--identity", `"${keyPath}"`, "--lang", "en"], {
+      probeHost: async () => report, inspectRemoteViaSsh
+    });
+    expect(result.code).toBe(0);
+    expect(inspectRemoteViaSsh).toHaveBeenCalledExactlyOnceWith({
+      user: "dev", host: "node.invalid", port: 22, authMode: "key", keyPath
+    });
+    expect(result.out).not.toContain(keyPath);
+    expect(result.out).toContain("OS · Debian 13");
+    expect(result.out).toContain("CPU · AMD EPYC 7B13 · 4 cores");
+    expect(result.out).toContain("Uptime · 1d 2h");
+    expect(result.out).toContain("RAM · 4096 MiB");
+    expect(result.out).toContain("RAM used · 1024/4096 MiB");
+    expect(result.out).toContain("Swap · 0 MiB");
+    expect(result.out).toContain("Disk used · 25%");
+    expect(result.out).toContain("Disk · 12.5/50 GiB used · 35 GiB free");
+    expect(result.out).toContain("NIC · ens3 · 2.5 Gbps (2500 Mbps) · Full duplex");
+  });
+
+  it("shows router storage, overlay and negotiated link in Chinese with a quoted --key", async () => {
+    const inspectRouterViaSsh = vi.fn(async () => ({
+      distro: "OpenWrt 24.10", arch: "aarch64", cpuModel: "Cortex-A53", cpuCores: 2, uptimeSec: 3600,
+      ramUsedMb: 96, ramMb: 256, diskUsedMb: 48, diskTotalMb: 128, diskAvailMb: 80, overlayAvailMb: 0,
+      netIface: "eth1", linkSpeedMbps: 1000, linkDuplex: "full" as const
+    }));
+    const result = await run(["inspect-router", "root@router.invalid", "--key", '"router file"', "--lang", "zh"],
+      { inspectRouterViaSsh });
+    expect(result.code).toBe(0);
+    expect(inspectRouterViaSsh).toHaveBeenCalledExactlyOnceWith({
+      user: "root", host: "router.invalid", port: 22, authMode: "key", keyPath: "router file"
+    });
+    expect(result.out).toContain("OpenWrt 24.10 · aarch64");
+    expect(result.out).toContain("CPU · Cortex-A53 · 2 核");
+    expect(result.out).toContain("运行时间 · 1 小时");
+    expect(result.out).toContain("已用内存 · 96/256 MiB");
+    expect(result.out).toContain("磁盘 · 48/128 MiB 已用 · 80 MiB 可用");
+    expect(result.out).toContain("Overlay 可用 · 0 MiB");
+    expect(result.out).toContain("网卡 · eth1 · 1 Gbps (1000 Mbps) · 全双工");
+  });
+
+  it("keeps partial measurements usable without inventing totals or link speeds", async () => {
+    const result = await run(["inspect", "dev@node.invalid", "--lang", "en", "--format", "markdown"], {
+      probeHost: async () => report,
+      inspectRemoteViaSsh: async () => ({
+        cpuCores: 1, ramUsedMb: 0, diskAvailGb: 0, netIface: "ens3", nicDriver: "virtio_net"
+      })
+    });
+    expect(result.out).toContain("CPU · 1 core");
+    expect(result.out).toContain("RAM used · 0 MiB");
+    expect(result.out).toContain("Disk · 0 GiB free");
+    expect(result.out).toContain("NIC · ens3 · Virtual NIC (hypervisor-managed)");
+    expect(result.out).not.toMatch(/undefined|Uptime ·/);
+  });
+
   it("ranks labeled loopback targets and supports Markdown and --out", async () => {
     const target = await loopback();
     try {
@@ -177,6 +239,40 @@ describe("runCli", () => {
     expect((await run([...args, "--lang", "en"], { inspectRouterViaSsh })).out).toContain("VS-RTR-001");
     expect((await run([...args, "--lang", "zh", "--format", "markdown"], { inspectRouterViaSsh })).out)
       .toContain("# 路由器调优方案");
+  });
+
+  it("normalizes separate --vps-key and --router-key paths for dual tuning", async () => {
+    const inspectRemoteViaSsh = vi.fn(async () => ({ ramMb: 4096 }));
+    const inspectRouterViaSsh = vi.fn(async () => ({ isSideRouter: true }));
+    const result = await run(["tune", "dev@node.invalid", "--mode=dual-sync", "--router", "root@router.invalid",
+      "--vps-key", '  "vps file"  ', "--router-key", "'router file'"], {
+      probeHost: async () => report, inspectRemoteViaSsh, inspectRouterViaSsh
+    });
+    expect(result.code).toBe(0);
+    expect(inspectRemoteViaSsh).toHaveBeenCalledExactlyOnceWith({
+      user: "dev", host: "node.invalid", port: 22, authMode: "key", keyPath: "vps file"
+    });
+    expect(inspectRouterViaSsh).toHaveBeenCalledExactlyOnceWith({
+      user: "root", host: "router.invalid", port: 22, authMode: "key", keyPath: "router file"
+    });
+  });
+
+  it("keeps the explicit router key override in router-only mode", async () => {
+    const inspectRouterViaSsh = vi.fn(async () => ({ isSideRouter: true }));
+    const result = await run(["tune", "root@router.invalid", "--mode=router-only", "--key", "default",
+      "--router-key", '"router file"'], { inspectRouterViaSsh });
+    expect(result.code).toBe(0);
+    expect(inspectRouterViaSsh).toHaveBeenCalledExactlyOnceWith({
+      user: "root", host: "router.invalid", port: 22, authMode: "key", keyPath: "router file"
+    });
+  });
+
+  it("rejects empty, multiline or conflicting identity paths before connecting", async () => {
+    const probeHost = vi.fn();
+    for (const flags of [["--identity", '"  "'], ["--key", "path\n"], ["--vps-key", "one", "--key", "two"]]) {
+      expect((await run(["inspect", "dev@node.invalid", ...flags], { probeHost })).code).toBe(1);
+    }
+    expect(probeHost).not.toHaveBeenCalled();
   });
 
   it("previews tune by default and runs only the generated Bash script after --yes", async () => {
