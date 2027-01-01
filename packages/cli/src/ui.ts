@@ -4,8 +4,8 @@ import { ROUTER_PROFILES, VPS_PROFILES, type HostProbeReport, type Locale } from
 import { sanitizeAlias } from "@vps-smooth/generator";
 import {
   applyLocalSshConfig, executeRemoteScript, inspectRemoteViaSsh, inspectRouterViaSsh, normalizeLocalKeyPath,
-  parseTargetSpec, pickLocalKeyFile, probeHost, probeMany,
-  removeLocalSshConfig, validateCount, validateHost, validatePort, validateSshConnection, verifyPostTuningConnectivity,
+  parseTargetSpec, pickLocalKeyFile, probeHost, probeMany, removeLocalSshConfig, resetKnownHostKey, SshCommandError,
+  validateCount, validateHost, validatePort, validateSshConnection, verifyPostTuningConnectivity,
   type ProbeHostOptions, type SshConnectionInput
 } from "@vps-smooth/probe";
 import { choice, CLI_VERSION, defaultOs, detectOsLocale, loopbackHost } from "./args.js";
@@ -18,6 +18,7 @@ export interface UiDependencies extends TuningDependencies {
   pickLocalKeyFile?: typeof pickLocalKeyFile;
   applyLocalSshConfig?: typeof applyLocalSshConfig;
   removeLocalSshConfig?: typeof removeLocalSshConfig;
+  resetKnownHostKey?: typeof resetKnownHostKey;
   openBrowser?: (url: string) => Promise<void> | void;
 }
 
@@ -118,6 +119,7 @@ function protectSsh(deps: UiDependencies, data: Record<string, unknown>): UiDepe
     .map(conn => conn.password).filter((s): s is string => typeof s === "string" && s.length > 0)
     .sort((a, b) => b.length - a.length);
   if (!secrets.length) return deps;
+  // Scrub only resolved values so SshCommandError reaches the HTTP handler unchanged.
   function scrub<T>(value: T): T {
     return JSON.parse(publicJson(value, undefined, secrets));
   }
@@ -165,7 +167,7 @@ function tuningRequest(path: string, item: Record<string, unknown>, defaultLocal
 }
 
 const postRoutes = new Set([
-  "/api/probe", "/api/probe-many", "/api/inspect", "/api/inspect-router", "/api/pick-key",
+  "/api/probe", "/api/probe-many", "/api/inspect", "/api/inspect-router", "/api/reset-host-key", "/api/pick-key",
   "/api/apply-ssh-config", "/api/remove-ssh-config", "/api/tune-vps", "/api/rollback-vps",
   "/api/tune-router", "/api/rollback-router", "/api/tune-dual", "/api/rollback-dual"
 ]);
@@ -202,6 +204,10 @@ async function liveApi(path: string, item: Record<string, unknown>, deps: UiDepe
       await (deps.inspectRouterViaSsh ?? inspectRouterViaSsh)(conn);
     return { ok: true, snapshot };
   }
+  if (path === "/api/reset-host-key") {
+    const result = await (deps.resetKnownHostKey ?? resetKnownHostKey)(endpoint(item));
+    return { ok: true, target: result.target };
+  }
   if (path === "/api/apply-ssh-config" || path === "/api/remove-ssh-config") {
     const { alias, blockContent } = item;
     if (typeof alias !== "string" || alias.length > 253 || sanitizeAlias(alias) !== alias || item.password !== undefined) {
@@ -215,7 +221,29 @@ async function liveApi(path: string, item: Record<string, unknown>, deps: UiDepe
     }
     return { ok: true, result: await (deps.applyLocalSshConfig ?? applyLocalSshConfig)({ alias, blockContent }) };
   }
-  return runTuning(tuningRequest(path, item, defaultLocale), deps);
+  return runUiTuning(tuningRequest(path, item, defaultLocale), deps);
+}
+
+async function runUiTuning(request: TuningRequest, deps: UiDependencies) {
+  // runTuning catches command failures so it can finish any required rollback.
+  // Keep the first SSH error without interrupting recovery or losing its report.
+  let commandError: SshCommandError | undefined;
+  const result = await runTuning(request, {
+    ...deps,
+    executeRemoteScript: async (...args) => {
+      try {
+        return await (deps.executeRemoteScript ?? executeRemoteScript)(...args);
+      } catch (error) {
+        if (error instanceof SshCommandError) commandError ??= error;
+        throw error;
+      }
+    }
+  });
+  if (!commandError) return result;
+  if ("autoRolledBack" in result || (request.rollback && request.vpsConn && request.routerConn)) {
+    return { ...result, errorCode: commandError.code };
+  }
+  throw commandError;
 }
 
 function launchBrowser(url: string) {
@@ -274,6 +302,9 @@ export async function startUiServer(options: UiOptions = {}): Promise<UiServer> 
     } catch (error) {
       req.resume();
       if (error instanceof BodyTooLarge) return json(res, 413, { ok: false, error: "Body exceeds 64 KiB" });
+      if (error instanceof SshCommandError) {
+        return json(res, 502, { ok: false, errorCode: error.code, error: error.message });
+      }
       // Do not send raw JSON parse errors, system errors or SSH diagnostics to the browser.
       json(res, 400, { ok: false, error: "Invalid request or operation failed" });
     }
