@@ -8,10 +8,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/Runtime%20Dependencies-0-10b981.svg)](#architecture--testing)
 [![Audit Rules](https://img.shields.io/badge/Audit%20Rules-26%20%C2%B7%20VPS%20%2B%20Router-6366f1.svg)](#26-built-in-vps--router-audit-rules)
-[![Tests](https://img.shields.io/badge/Tests-600%20passed-2563eb.svg)](#architecture--testing)
+[![Tests](https://img.shields.io/badge/Tests-710%20passed-2563eb.svg)](#architecture--testing)
 [![Online Workbench](https://img.shields.io/badge/Live%20Workbench-GitHub%20Pages-4f46e5.svg)](https://kenxu888.github.io/vps-smooth/)
 
-[简体中文](./README.md) · English · [Live Workbench](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux Releases](https://github.com/kenxu888/vps-smooth/releases/latest) · [Community · LINUX DO](https://linux.do/)
+[简体中文](./README.md) · English · [User Guide (ZH)](./docs/USER_GUIDE.md) · [Live Workbench](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux Releases](https://github.com/kenxu888/vps-smooth/releases/latest) · [Community · LINUX DO](https://linux.do/)
 
 </div>
 
@@ -24,8 +24,9 @@
   1. **VPS Only** — Oracle Cloud (OCI AMD 1C1G / ARM A1 2C12G & 4C24G) and Generic Linux VPS with RAM-safe BDP buffer caps (`<= 8 MiB` on 1 GB instances to prevent OOM), BBR + `fq`, managed swap, and `journald` caps.
   2. **Side / Soft-Router Only** — Native **OpenWrt / ImmortalWrt** (Dropbear SSH + BusyBox `ash` POSIX `sh` + UCI + `fw4`/`fw3`) and Linux Gateway tuning (`rp_filter=0` asymmetric routing fix, `mtu_fix=1` MSS clamping, `nf_conntrack` table & timeout expansion, `fq_codel` AQM).
   3. **VPS + Router Bidirectional Dual-Sync** — Aligns MTU/MSS clamping, BBR/`fq`/`fq_codel` congestion & queueing, and 3-way KeepAlive (`SSH ServerAliveInterval` × `VPS tcp_keepalive_time` × `Router conntrack timeout`).
-- **Automatic Post-Tuning Before/After Comparison Modal**: Pops up right after tuning with Score/Grade delta, 12 before-vs-after VPS + Router metrics, backup paths, and an instant **One-Click Remote Rollback** button.
-- **OS & Browser Language Auto-Sync**: Automatically launches in Simplified Chinese on Chinese OS/browser environments and English elsewhere, while keeping a manual `中 / EN` toggle.
+- **Mandatory Post-Tuning Intranet + Internet Verification with Auto-Rollback**: Never delivers a tuning run as successful until BOTH Intranet (LAN interface/gateway + Router/VPS SSH management) AND Internet (local multi-endpoint outbound + Router WAN + VPS outbound) pass; any failed check automatically rolls back in safe reverse order (VPS before Router).
+- **Complete Post-Tuning Before/After Comparison Modal & Markdown Report**: Displays delivery status, Intranet/Internet verification cards, Score/Grade delta, **every pre-tuning issue detected with its `Resolved` / `Remaining` status**, 12 before-vs-after metrics, backup paths, one-click `.md` export/copy, and instant **One-Click Remote Rollback**.
+- **OS/Browser Language Auto-Sync & Built-in `?` Guide Modal**: Automatically launches in Simplified Chinese on Chinese OS/browser environments and English elsewhere, with an in-app `?` User Guide modal and bilingual release quickstart `README.txt`.
 
 ---
 
@@ -37,13 +38,16 @@
 ### 2. Light Pearlescent · VPS + Side/Soft-Router Dual-Sync Workbench
 ![VPS Smooth v1.0.0 Dual-Sync Tuning](docs/assets/screenshot-dual-light.png)
 
-### 3. Light Pearlescent · Post-Tuning Before/After Comparison Modal Dialog
+### 3. Light Pearlescent · Post-Tuning Verification & Before/After Comparison Modal (Intranet/Internet Checks + Pre-Tuning Issues + `.md` Export)
 ![VPS Smooth v1.0.0 Post-Tuning Comparison Modal](docs/assets/screenshot-modal-light.png)
 
-### 4. Light Pearlescent · Dual-Sync Alignment & Lockout-Safe Rollbackable Script Bundle
+### 4. Light Pearlescent · Built-in `?` User Guide Dialog
+![VPS Smooth v1.0.0 Built-in Guide](docs/assets/screenshot-help-light.png)
+
+### 5. Light Pearlescent · Dual-Sync Alignment & Lockout-Safe Rollbackable Script Bundle
 ![VPS Smooth v1.0.0 Dual-Sync Alignment](docs/assets/screenshot-server-light.png)
 
-### 5. Dark Sapphire · Multi-Node Concurrent Comparison (P50 / P95 Latency & Rank #1 Selection)
+### 6. Dark Sapphire · Multi-Node Concurrent Comparison (P50 / P95 Latency & Rank #1 Selection)
 ![VPS Smooth v1.0.0 Multi-Node Compare](docs/assets/screenshot-compare-dark.png)
 
 ---
@@ -85,8 +89,8 @@ node packages/cli/dist/bin.js rules
 ```bash
 npm run build         # Build all 6 workspaces, static workbench & action.cjs
 npm run typecheck     # Strict TypeScript check across all workspaces
-npm test              # 578 unit & integration tests (incl. real Bash VPS + POSIX sh router apply/rollback tests)
-npm run test:release  # 22 packaging/archive/SEA tests (600 / 600 total)
+npm test              # 684 unit & integration tests (incl. intranet/internet auto-rollback & real Bash/POSIX sh tests)
+npm run test:release  # 26 packaging/archive/SEA/guide tests (710 / 710 total)
 npm run check:bundle  # Verify byte-for-byte deterministic packages/action/dist/action.cjs
 ```
 

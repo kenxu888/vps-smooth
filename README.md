@@ -8,10 +8,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/Runtime%20Dependencies-0-10b981.svg)](#架构设计与本地测试)
 [![Audit Rules](https://img.shields.io/badge/Audit%20Rules-26%20%C2%B7%20VPS%20%2B%20Router-6366f1.svg)](#26-条内置预检与双端审计规则)
-[![Tests](https://img.shields.io/badge/Tests-600%20passed-2563eb.svg)](#架构设计与本地测试)
+[![Tests](https://img.shields.io/badge/Tests-710%20passed-2563eb.svg)](#架构设计与本地测试)
 [![Online Workbench](https://img.shields.io/badge/Live%20Workbench-GitHub%20Pages-4f46e5.svg)](https://kenxu888.github.io/vps-smooth/)
 
-简体中文 · [English](./README.en.md) · [在线工作台](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux 下载包](https://github.com/kenxu888/vps-smooth/releases/latest) · [社区交流 · LINUX DO](https://linux.do/)
+简体中文 · [English](./README.en.md) · **[保姆级使用指南](./docs/USER_GUIDE.md)** · [在线工作台](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux 下载包](https://github.com/kenxu888/vps-smooth/releases/latest) · [社区交流 · LINUX DO](https://linux.do/)
 
 </div>
 
@@ -22,10 +22,11 @@
 传统 VPS 优化脚本往往需要“先盲连 SSH 再跑黑盒命令”，既容易把甲骨文 **AMD 1C1G Micro** 的套接字缓冲区拉爆导致 OOM、忽略国内宽带 PPPoE / 旁路由导致的 **PMTU 黑洞与 `rp_filter` 非对称丢包**、甚至用 `iptables -F` 把自己锁在门外；而且只调 VPS 单边，家庭旁路由 / OpenWrt 软路由没同步，SSH 和长连接依然卡顿断流。
 
 **VPS Smooth v1.0.0** 把全链路打通为一个**安全、直观、可回滚的闭环**：
-- **Xshell 式零依赖直连**：直接填 `IP / 端口 / 用户名` + `SSH Agent / 私钥文件 / 密码`（密码仅驻留内存，借助 OpenSSH `SSH_ASKPASS_REQUIRE=force` 临时传递，绝不写磁盘、不进 `localStorage`、不落日志）。
+- **Xshell 式零依赖直连**：直接填 `IP / 端口 / 用户名` + `本机免密 / 私钥文件 / 密码`（密码仅驻留内存，借助 OpenSSH `SSH_ASKPASS_REQUIRE=force` 临时传递，绝不写磁盘、不进 `localStorage`、不落日志）。
 - **三模式一键实测与一键优调**：支持 **仅调 VPS**、**仅调旁路由 / 软路由（OpenWrt / ImmortalWrt / Linux 网关）**、以及 **VPS + 旁软路由双向联动优调**（自动对齐双端 MTU/MSS、BBR/fq/fq_codel 与三方 KeepAlive/conntrack 超时）。
-- **优调前后自动弹窗对比**：每次一键优调完成后自动弹出**优调前后对比对话框**，直观展示总分/等级跃升、P50/P95 延迟、抖动、丢包、MTU、BBR、Swap、`mtu_fix`、`rp_filter`、`conntrack`、`qdisc` 变化及备份路径，不满意可当场点击**一键远程回滚**。
-- **默认语言自动跟随系统**：CLI 与网页界面启动时自动识别操作系统 / 浏览器语言（中文系统默认进入简体中文，英文系统默认英文），同时保留右上角 `中 / EN` 一键切换。
+- **强制「内网 + 外网」双检验收，异常自动回滚**：优调写入完成后，系统**绝不草率报成功**，而是立刻实测内网（LAN 接口/网关 + 路由器/VPS SSH 管理）与外网（本机外网多端点 + 路由器 WAN + VPS 外网出口）；**两项全部通过才正式交付，任一异常自动按安全逆序回滚保护**。
+- **优调前后完整对比报告（含优调前全部问题清单）**：验收后自动弹出对比对话框，直观展示内/外网双检验收结果、总分/等级跃升、**优调前检出的所有问题清单（附「已修复 / 仍需关注」状态）**、12 项双端核心指标前后对比及备份路径，支持一键**复制完整报告 / 导出 `.md` 报告 / 一键远程回滚**。
+- **默认语言自动跟随系统 + 内置 `?` 使用说明**：启动自动识别操作系统 / 浏览器语言（中文系统默认简体中文），右上角内置 `?` 新手指南弹窗，并附 [保姆级中文使用指南](./docs/USER_GUIDE.md) 与双语发行包 `README.txt`。
 
 > [!TIP]
 > **双模架构 · 隐私零上传**：
@@ -42,13 +43,16 @@
 ### 2. 浅色珠光 · VPS + 旁软路由双向优调（双端 Xshell 面板 + OpenWrt/ImmortalWrt/Linux 网关 + 6 机型预设）
 ![VPS Smooth v1.0.0 双端优调](docs/assets/screenshot-dual-light.png)
 
-### 3. 浅色珠光 · 优调前后对比对话框（总分/等级变化 + 12 项双端核心指标对比 + 备份路径 + 一键回滚）
+### 3. 浅色珠光 · 优调前后完整对比弹窗（内/外网双检验收 + 总分跃升 + 优调前全部问题清单 + 导出 `.md` / 一键回滚）
 ![VPS Smooth v1.0.0 优调前后对比对话框](docs/assets/screenshot-modal-light.png)
 
-### 4. 浅色珠光 · 双端协同对齐与防锁死产物包（MTU/MSS · BBR/AQM · 三方保活 + 6 份可审计可回滚脚本）
+### 4. 浅色珠光 · 网页内置 `?` 使用说明弹窗（认证方式 / 三模式 / 五步双检验收与回滚速查）
+![VPS Smooth v1.0.0 内置使用说明](docs/assets/screenshot-help-light.png)
+
+### 5. 浅色珠光 · 双端协同对齐与防锁死产物包（MTU/MSS · BBR/AQM · 三方保活 + 6 份可审计可回滚脚本）
 ![VPS Smooth v1.0.0 双端协同对齐与脚本](docs/assets/screenshot-server-light.png)
 
-### 5. 深色蓝宝石 · 多节点并发横评（首尔 / 东京 / 凤凰城 P50 & P95 延迟对比 + Rank #1 一键选用）
+### 6. 深色蓝宝石 · 多节点并发横评（首尔 / 东京 / 凤凰城 P50 & P95 延迟对比 + Rank #1 一键选用）
 ![VPS Smooth v1.0.0 深色蓝宝石多节点横评](docs/assets/screenshot-compare-dark.png)
 
 ---
@@ -183,8 +187,8 @@ vps-smooth/
 ```bash
 npm run build         # 编译 6 个 workspace、静态工作台与 action.cjs
 npm run typecheck     # 全量严格 TypeScript 检查
-npm test              # 578 项单元与集成测试（含真实 Bash VPS + POSIX sh 路由应用/回滚测试与本地回环测试）
-npm run test:release  # 22 项打包/SEA/归档测试（总计 600 / 600 通过）
+npm test              # 684 项单元与集成测试（含内/外网验收与自动回滚守护、真实 Bash VPS + POSIX sh 路由测试）
+npm run test:release  # 26 项打包/SEA/双语说明/归档测试（总计 710 / 710 通过）
 npm run check:bundle  # 校验 packages/action/dist/action.cjs 确定性一致
 ```
 
