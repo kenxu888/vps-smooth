@@ -1,14 +1,18 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
-  analyzeLinkAndPlan, auditSshConfigText, auditSysctlText, formatComparisonMarkdown, formatComparisonText,
-  formatPlanJson, formatPlanMarkdown, formatPlanText, rankNodes, RULE_CATALOG,
-  type AuditFinding, type HostProbeReport, type Locale, type OptimizationPlan, type Severity
+  analyzeLinkAndPlan, analyzeRouterAndPlan, auditSshConfigText, auditSysctlText, formatComparisonMarkdown, formatComparisonText,
+  formatPlanMarkdown, formatPlanText, rankNodes, RULE_CATALOG,
+  type AuditFinding, type HostProbeReport, type Locale, type OptimizationPlan, type RouterPlan, type Severity
 } from "@vps-smooth/core";
-import { generateSshConfig } from "@vps-smooth/generator";
-import { inspectRemoteViaSsh, probeHost, probeMany, validateHost } from "@vps-smooth/probe";
+import { generateSshConfig, sanitizeAlias } from "@vps-smooth/generator";
+import {
+  applyLocalSshConfig, inspectRemoteViaSsh, inspectRouterViaSsh, probeHost, probeMany, removeLocalSshConfig, validateHost,
+  type LocalSshConfigResult, type RemoteScriptResult
+} from "@vps-smooth/probe";
 import { CLI_VERSION, defaultOs, helpText, parseArgs, type FailOn, type Format, type ParsedArgs } from "./args.js";
-import { parseReports, readReportIfPresent, writeBundle, writeUtf8 } from "./io.js";
+import { parseReports, publicJson, readReportIfPresent, writeBundle, writeUtf8 } from "./io.js";
+import { runTuning, type TuningResult } from "./tuning.js";
 import { startUiServer, type UiDependencies } from "./ui.js";
 
 export interface CliOverrides extends UiDependencies {
@@ -23,8 +27,68 @@ function threshold(findings: AuditFinding[], failOn: FailOn): number {
 }
 
 function renderPlan(plan: OptimizationPlan, format: Format, lang: Locale): string {
-  if (format === "json") return formatPlanJson(plan);
+  if (format === "json") return publicJson(plan, 2);
   return format === "markdown" ? formatPlanMarkdown(plan, lang) : formatPlanText(plan, lang);
+}
+
+function renderRouter(plan: RouterPlan, format: Format, lang: Locale): string {
+  if (format === "json") return publicJson(plan, 2);
+  const zh = lang === "zh";
+  const heading = format === "markdown" ? "# " : "";
+  const { profile, summary, snapshot } = plan;
+  return [
+    heading + (zh ? "路由器调优方案" : "Router tuning plan"),
+    (zh ? profile.labelZh : profile.label) + " · " + summary.score + "/100 (" + summary.grade + ")",
+    [snapshot.distro, snapshot.arch, snapshot.sshDaemon].filter(Boolean).join(" · "),
+    ...plan.findings.map(f => "- " + f.ruleId + " " + (zh ? f.titleZh : f.title)),
+    "", heading + (zh ? "建议设置" : "Proposed settings"),
+    ...plan.sysctl.map(p => "- " + p.key + " = " + p.value),
+    ...plan.uciChanges.map(p => "- " + p.section + "." + p.option + " = " + p.value)
+  ].join("\n");
+}
+
+function renderTuning(result: TuningResult, args: Extract<ParsedArgs, { command: "tune" }>): string {
+  const { mode, lang, dryRun, rollback } = args;
+  if (args.format === "json") return publicJson({ mode, dryRun, rollback, ...result }, 2);
+  const zh = lang === "zh";
+  const action = rollback ? (zh ? "回滚" : "Rollback") : (zh ? "调优" : "Tuning");
+  const lines = [action + " · " + mode];
+  if (dryRun) {
+    lines.push(zh ? "仅预览，未执行脚本。添加 --yes 执行。" : "Dry run. No scripts executed. Use --yes to proceed.");
+    if ("beforePlan" in result && result.beforePlan) lines.push(renderPlan(result.beforePlan, "text", lang));
+    if ("beforeRouter" in result && result.beforeRouter) lines.push(renderRouter(result.beforeRouter, "text", lang));
+    if ("beforeDual" in result && result.beforeDual) {
+      const { router, vps, alignment } = result.beforeDual;
+      if (router) lines.push(renderRouter(router, "text", lang));
+      if (vps) lines.push(renderPlan(vps, "text", lang));
+      if (alignment) lines.push(zh ? alignment.rationaleZh : alignment.rationale);
+    }
+    if (rollback) lines.push(zh ? "从目标主机上的最新备份恢复。" : "Restore the latest backup on each target.");
+    if (args.routerConn) lines.push((zh ? "路由器 " : "Router ") + args.routerConn.host);
+    if (args.vpsConn) lines.push("VPS " + args.vpsConn.host);
+    return lines.join("\n");
+  }
+  const status = (name: string, exec?: RemoteScriptResult) => {
+    if (!exec) return;
+    const message = exec.ok ? (zh ? "成功" : "OK") : (zh ? "失败" : "Failed") + " (" + exec.exitCode + ")";
+    lines.push([name, message, exec.backupDir].filter(Boolean).join(" · "));
+  };
+  const router = zh ? "路由器" : "Router";
+  if ("exec" in result) status(mode === "vps-only" ? "VPS" : router, result.exec);
+  if ("routerExec" in result) status(router, result.routerExec);
+  if ("vpsExec" in result) status("VPS", result.vpsExec);
+  if ("comparison" in result && result.comparison) {
+    lines.push(zh ? result.comparison.summaryTextZh : result.comparison.summaryText);
+  }
+  if ("comparisonError" in result && result.comparisonError) {
+    lines.push(zh ? "无法获取调优后的测量结果。" : result.comparisonError);
+  }
+  return lines.join("\n");
+}
+
+function renderLocalEdit(result: LocalSshConfigResult, lang: Locale) {
+  const actions = { created: "已创建", updated: "已更新", removed: "已移除", unchanged: "未更改" };
+  return [lang === "zh" ? actions[result.action] : result.action, result.alias, result.configPath].join(" · ");
 }
 
 function renderMeasurements(report: HostProbeReport, format: Format, lang: Locale): string {
@@ -85,6 +149,16 @@ function renderAudit(items: FileFinding[], { lang, format }: Audit): string {
   return lines.join("\n");
 }
 
+// Raw SSH exceptions can contain process diagnostics. Only structured execution
+// results and local validation messages are suitable for the terminal.
+async function remoteOperation<T>(lang: Locale, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch {
+    throw new Error(lang === "zh" ? "远程操作失败，请检查连接和权限。" : "Remote operation failed. Check connectivity and permissions.");
+  }
+}
+
 async function execute(argv: readonly string[], deps: CliOverrides, print: (text: string) => void): Promise<number> {
   const args = parseArgs(argv);
   const probe = deps.probeHost ?? probeHost;
@@ -105,9 +179,7 @@ async function execute(argv: readonly string[], deps: CliOverrides, print: (text
       const preloadedReports: HostProbeReport[] = [];
       for (const file of args.files) preloadedReports.push(...parseReports(await readFile(file, "utf8")));
       const ui = await (deps.startUiServer ?? startUiServer)({
-        host: args.host, port: args.port, lang: args.lang, open: args.open, preloadedReports,
-        probeHost: deps.probeHost, probeMany: deps.probeMany, inspectRemoteViaSsh: deps.inspectRemoteViaSsh,
-        openBrowser: deps.openBrowser
+        ...deps, host: args.host, port: args.port, lang: args.lang, open: args.open, preloadedReports
       });
       print((args.lang === "zh" ? "本地工作台 " : "Local workbench ") + ui.url);
       return 0;
@@ -122,33 +194,64 @@ async function execute(argv: readonly string[], deps: CliOverrides, print: (text
       const reports = await (deps.probeMany ?? probeMany)(args.targets);
       const comparison = rankNodes(reports, args.analysis);
       const format = args.format === "markdown" ? formatComparisonMarkdown : formatComparisonText;
-      await output(args.format === "json" ? JSON.stringify(comparison, null, 2) : format(comparison, args.lang), args.out);
+      await output(args.format === "json" ? publicJson(comparison, 2) : format(comparison, args.lang), args.out);
       return 0;
     }
     case "probe": {
       const report = await probe(args.target);
       const plan = analyzeLinkAndPlan(report, args.analysis);
       // JSON is the portable input for plan, ssh-config, audit and ui.
-      await output(args.format === "json" ? JSON.stringify(report, null, 2) :
+      await output(args.format === "json" ? publicJson(report, 2) :
         renderPlan(plan, args.format, args.lang) + "\n\n" + renderMeasurements(report, args.format, args.lang), args.out);
       return threshold(plan.findings, args.failOn);
     }
     case "inspect": {
       const { host, user, port } = args;
       const report = await probe({ host, port, count: 8 });
-      const remote = await (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)({ host, user, port });
+      const remote = await remoteOperation(args.lang, () =>
+        (deps.inspectRemoteViaSsh ?? inspectRemoteViaSsh)({ host, user, port }));
       const plan = analyzeLinkAndPlan({ ...report, remote }, args.analysis);
       let result = renderPlan(plan, args.format, args.lang);
       if (args.format !== "json") result += "\n\n" + renderMeasurements(plan.probe, args.format, args.lang);
       await output(result, args.out);
       return 0;
     }
+    case "inspect-router": {
+      const snapshot = await remoteOperation(args.lang, () => (deps.inspectRouterViaSsh ?? inspectRouterViaSsh)(args.conn));
+      const plan = analyzeRouterAndPlan(snapshot, { profileId: args.routerProfileId });
+      print(renderRouter(plan, args.format, args.lang));
+      return 0;
+    }
+    case "tune": {
+      const result = await remoteOperation(args.lang, () => runTuning({ ...args, locale: args.lang }, deps));
+      print(renderTuning(result, args));
+      return result.ok ? 0 : 1;
+    }
     case "plan":
+    case "apply-ssh":
     case "ssh-config": {
       const saved = await readReportIfPresent(args.input);
+      if (args.command === "apply-ssh" && args.remove) {
+        // Removal must work when the host is offline. Match core's default alias for a bare host.
+        const alias = args.analysis.sshAlias ?? (saved ? analyzeLinkAndPlan(saved, args.analysis).sshClient.hostAlias :
+          validateHost(args.input).replace(/[^a-zA-Z0-9._-]+/g, "-"));
+        const result = await (deps.removeLocalSshConfig ?? removeLocalSshConfig)({
+          alias: sanitizeAlias(alias), configPath: args.configPath
+        });
+        print(renderLocalEdit(result, args.lang));
+        return 0;
+      }
       const report = saved ? { ...saved, port: args.port ?? saved.port } :
         await probe({ host: validateHost(args.input), port: args.port ?? 22, count: 8 });
       const plan = analyzeLinkAndPlan(report, args.analysis);
+      if (args.command === "apply-ssh") {
+        const result = await (deps.applyLocalSshConfig ?? applyLocalSshConfig)({
+          alias: sanitizeAlias(plan.sshClient.hostAlias), configPath: args.configPath,
+          blockContent: generateSshConfig(plan, { locale: args.lang })
+        });
+        print(renderLocalEdit(result, args.lang));
+        return 0;
+      }
       if (args.command === "ssh-config") {
         await output(generateSshConfig(plan, { locale: args.lang }), args.out);
         return 0;
@@ -157,7 +260,7 @@ async function execute(argv: readonly string[], deps: CliOverrides, print: (text
       if (args.outDir) {
         const files = await writeBundle(args.outDir, plan, { locale: args.lang, hardenSsh: args.hardenSsh });
         if (args.format === "json") {
-          result = JSON.stringify({ ...plan, outDir: args.outDir, files }, null, 2);
+          result = publicJson({ ...plan, outDir: args.outDir, files }, 2);
         } else {
           const heading = args.lang === "zh" ? "已生成文件" : "Generated files";
           result += "\n\n" + heading + " · " + args.outDir + "\n" + files.map(file => "- " + file).join("\n");
