@@ -2,8 +2,83 @@ import { execFile } from "node:child_process";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CommandResult } from "./command.js";
+import { runCommand, type CommandResult, type CommandRunner } from "./command.js";
 import { validateHost, validatePort, validateTimeoutMs } from "./validate.js";
+
+export type SshErrorCode =
+  | "host-key-changed"
+  | "auth-failed"
+  | "connection-refused"
+  | "timeout"
+  | "host-unreachable"
+  | "key-permissions"
+  | "ssh-not-found"
+  | "unknown";
+
+export class SshCommandError extends Error {
+  readonly code: SshErrorCode;
+
+  constructor(message: string, code: SshErrorCode = "unknown") {
+    super(message);
+    this.name = "SshCommandError";
+    this.code = code;
+  }
+}
+
+/** SSH uses exit status 255 for many failures. Prefer specific warnings over later symptoms. */
+export function classifySshStderr(stderr: string, exitCode?: number): SshErrorCode {
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|Offending .* key in/i.test(stderr)) {
+    return "host-key-changed";
+  }
+  if (/UNPROTECTED PRIVATE KEY FILE|bad permissions|Permissions .* are too open/i.test(stderr)) {
+    return "key-permissions";
+  }
+  if (/Permission denied|Authentication failed|Too many authentication failures|No more authentication methods/i.test(stderr)) {
+    return "auth-failed";
+  }
+  if (/Connection refused/i.test(stderr)) return "connection-refused";
+  if (/timed out/i.test(stderr)) return "timeout";
+  if (/No route to host|Network is unreachable|Host is down|Could not resolve hostname/i.test(stderr) ||
+      /Name or service not known|No address associated with hostname/i.test(stderr)) {
+    return "host-unreachable";
+  }
+  return "unknown";
+}
+
+export interface ResetKnownHostOptions {
+  host: string;
+  port?: number;
+  runner?: CommandRunner;
+}
+
+export interface ResetKnownHostResult {
+  ok: boolean;
+  target: string;
+}
+
+type SshProcessResult = CommandResult & { exitCode?: number };
+
+function getExitCode(result: SshProcessResult): number {
+  return result.exitCode ?? result.code ?? 0;
+}
+
+/** Explicit recovery only. Never remove a key automatically after a failed connection. */
+export async function resetKnownHostKey(options: ResetKnownHostOptions): Promise<ResetKnownHostResult> {
+  const host = validateHost(options.host);
+  const port = validatePort(options.port ?? 22);
+  const target = port === 22 ? host : "[" + host + "]:" + port;
+  const runner = options.runner ?? runCommand;
+  const processOptions = { shell: false, windowsHide: true, timeout: 5000 } as const;
+  try {
+    const result = await runner("ssh-keygen", ["-R", target], processOptions);
+    if (getExitCode(result) === 0 || /not found in|No such file or directory/i.test(result.stderr ?? "")) {
+      return { ok: true, target };
+    }
+  } catch {
+    // Discard process errors, which can contain local paths and diagnostics.
+  }
+  throw new Error("Unable to update known_hosts");
+}
 
 export interface SshConnectionInput {
   host: string;
@@ -20,7 +95,7 @@ export type SshProcessRunner = (
   file: string, args: string[],
   /** Only the per-invocation SSH environment overrides are supplied. */
   options: { timeout: number; shell: false; env: NodeJS.ProcessEnv; stdin?: string }
-) => Promise<CommandResult & { exitCode?: number }>;
+) => Promise<SshProcessResult>;
 
 export interface SshExecResult {
   ok: boolean;
@@ -29,6 +104,7 @@ export interface SshExecResult {
   stderr: string;
   durationMs: number;
   error?: string;
+  errorCode?: SshErrorCode;
 }
 
 export function validateSshConnection({
@@ -111,6 +187,7 @@ export async function runSshCommand(
   const start = performance.now();
   const env: NodeJS.ProcessEnv = {};
   let dir: string | undefined;
+  let launchingSsh = false;
   try {
     if (authMode === "password") {
       dir = await mkdtemp(join(tmpdir(), "vps-smooth-askpass-"));
@@ -122,16 +199,23 @@ export async function runSshCommand(
       env.DISPLAY = "vps-smooth:0";
       env.VPS_SMOOTH_SSH_SECRET = password;
     }
+    launchingSsh = true;
     const result = await runner("ssh", args, { timeout, shell: false, env, stdin });
-    const exitCode = result.exitCode ?? result.code ?? 0;
+    const exitCode = getExitCode(result);
     const scrub = (text: string) => password ? text.replaceAll(password, "[REDACTED]") : text;
     return {
       ok: exitCode === 0, exitCode, stdout: scrub(result.stdout), stderr: scrub(result.stderr ?? ""),
       durationMs: performance.now() - start,
-      ...(exitCode === 0 ? {} : { error: scrub(`SSH exited with code ${exitCode}`) })
+      ...(exitCode === 0 ? {} : {
+        error: scrub(`SSH exited with code ${exitCode}`),
+        errorCode: classifySshStderr(result.stderr ?? "", exitCode)
+      })
     };
-  } catch {
+  } catch (error) {
     // execFile errors can include the full command, output and other sensitive context.
+    if (launchingSsh && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+      throw new SshCommandError("SSH client not found", "ssh-not-found");
+    }
     throw new Error("Unable to complete SSH command");
   } finally {
     delete env.VPS_SMOOTH_SSH_SECRET;

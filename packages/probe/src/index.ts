@@ -16,7 +16,9 @@ export {
   REMOTE_INSPECT_SCRIPT, parseRemoteSnapshot, inspectRemoteViaSsh, type RemoteInspectOptions
 } from "./remote-inspect.js";
 export {
-  validateSshConnection, runSshCommand, type SshConnectionInput, type SshExecResult, type SshProcessRunner
+  validateSshConnection, runSshCommand, classifySshStderr, SshCommandError, resetKnownHostKey,
+  type SshConnectionInput, type SshExecResult, type SshProcessRunner, type SshErrorCode,
+  type ResetKnownHostOptions, type ResetKnownHostResult
 } from "./ssh-auth.js";
 export { ROUTER_INSPECT_SCRIPT, parseRouterSnapshot, inspectRouterViaSsh } from "./router-inspect.js";
 export { executeRemoteScript, type RemoteScriptResult } from "./remote-exec.js";
