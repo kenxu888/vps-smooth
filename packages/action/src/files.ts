@@ -11,7 +11,9 @@ const ignored = new Set([".git", "node_modules", reportDirectory]);
 
 export type AuditFile = { path: string } & (
   { kind: "probe"; probe: HostProbeReport } |
-  { kind: "sysctl" | "ssh"; content: string }
+  { kind: "ssh"; content: string } |
+  { kind: "router"; content: string } |
+  { kind: "sysctl"; content: string; routerConfig?: boolean }
 );
 
 function assertInside(workspace: string, file: string) {
@@ -49,6 +51,7 @@ function classify(file: string, explicit: boolean): AuditFile["kind"] | undefine
   }
   if (name === "ssh_config" || name.endsWith(".sshconfig") ||
       (name === "config" && basename(dirname(file)) === ".ssh")) return "ssh";
+  if (name === "router-apply.sh" || name === "router-rollback.sh") return "router";
   if (name === "apply.sh" || (name.endsWith(".conf") && (explicit || name.includes("vps-smooth"))) ||
       (explicit && name.endsWith(".sh"))) return "sysctl";
   if (explicit) throw new InputError("Unsupported file type in files");
@@ -70,8 +73,11 @@ function load(file: string, workspace: string, explicit: boolean): AuditFile | u
     if (explicit) throw new InputError("Expected a valid HostProbeReport in the specified JSON file");
     return;
   }
-  if (!explicit && basename(file).toLowerCase() === "apply.sh" &&
-      !/\bvps[- ]smooth\b/i.test(content)) return;
+  const name = basename(file).toLowerCase();
+  if (!explicit && name === "apply.sh" && !/\bvps[- ]smooth\b/i.test(content)) return;
+  if (kind === "sysctl" && name === "99-vps-smooth-router.conf") {
+    return { path, kind, content, routerConfig: true };
+  }
   return { path, kind, content };
 }
 

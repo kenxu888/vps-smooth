@@ -1,11 +1,22 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { ACTION_INPUT_NAMES, ACTION_MANIFEST, ACTION_OUTPUT_NAMES, INPUT_DEFAULTS, parseInputs } from "../src/index.js";
+import {
+  ACTION_INPUT_NAMES, ACTION_MANIFEST, ACTION_OUTPUT_NAMES, ACTION_VERSION, INPUT_DEFAULTS,
+  PACKAGE_VERSION, parseInputs
+} from "../src/index.js";
 
 const yaml = readFileSync(new URL("../../../action.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
+it("exports the action package version under both public names", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  expect(ACTION_VERSION).toBe("1.0.0");
+  expect(PACKAGE_VERSION).toBe(ACTION_VERSION);
+  expect(pkg.version).toBe(ACTION_VERSION);
+});
+
 it("keeps the runner and Marketplace metadata in sync", () => {
   expect(ACTION_MANIFEST.name).toBe("VPS Smooth");
+  expect(ACTION_MANIFEST.description).toContain("OpenWrt");
   expect(ACTION_MANIFEST.description.length).toBeLessThanOrEqual(125);
   expect(ACTION_MANIFEST.using).toBe("node20");
   expect(ACTION_MANIFEST.main).toBe("packages/action/dist/action.cjs");

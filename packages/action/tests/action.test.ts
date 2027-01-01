@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { analyzeLinkAndPlan, createSimulatedProbe } from "@vps-smooth/core";
-import { generateOptimizationBundle } from "@vps-smooth/generator";
+import { analyzeLinkAndPlan, analyzeRouterAndPlan, createSimulatedProbe } from "@vps-smooth/core";
+import { generateOptimizationBundle, generateRouterBundle } from "@vps-smooth/generator";
 import { InputError, parseInputs, runAction } from "../src/index.js";
 import { workspace } from "./support.js";
 
@@ -78,6 +78,68 @@ it("accepts clean generated files and only discovers managed apply scripts", asy
   });
   expect(specified.report.files).toHaveLength(2);
   expect(specified.outputs).toMatchObject({ passed: false, score: 88, "error-count": 1 });
+});
+
+it.each(["openwrt", "linux"] as const)("discovers clean generated %s router files", async osFamily => {
+  const { env, write } = workspace();
+  const plan = analyzeRouterAndPlan({ osFamily, cpuCores: 4, availableCongestion: ["bbr"] });
+  const bundle = generateRouterBundle(plan);
+  write("router/router-apply.sh", bundle.routerApplyScript);
+  write("router/router-rollback.sh", bundle.routerRollbackScript);
+  write("router/99-vps-smooth-router.conf", bundle.routerSysctlConf);
+  write("router/unrelated.sh", "passwd\n");
+  const { outputs, report } = await runAction(env);
+  expect(report.files).toEqual([
+    { path: "router/99-vps-smooth-router.conf", kind: "sysctl", score: 100 },
+    { path: "router/router-apply.sh", kind: "router", score: 100 },
+    { path: "router/router-rollback.sh", kind: "router", score: 100 }
+  ]);
+  expect(report.findings).toEqual([]);
+  expect(outputs).toMatchObject({ passed: true, "error-count": 0, score: 100 });
+});
+
+it("reports router lockout commands once each with their original line numbers", async () => {
+  const { env, write } = workspace();
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  write("router-apply.sh", "# iptables -F\r\nuci -q set \\\r\n  network.lan.ipaddr=192.0.2.1\r\n");
+  write("router-rollback.sh", "iptables -F && passwd\n");
+  const { outputs, report, markdown } = await runAction({ ...env, INPUT_FILES: "., router-rollback.sh" });
+  expect(outputs).toMatchObject({ passed: false, "error-count": 3 });
+  expect(report.findings).toMatchObject([
+    { file: "router-apply.sh", line: 2, title: "LAN configuration change" },
+    { file: "router-rollback.sh", line: 1, title: "Firewall flush" },
+    { file: "router-rollback.sh", line: 1, title: "Password change" }
+  ]);
+  for (const finding of report.findings) {
+    expect(finding).toMatchObject({ ruleId: "VS-RTR-SCRIPT", category: "router", severity: "error" });
+  }
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("::error file=router-apply.sh,line=2,title=VS-RTR-SCRIPT"));
+  expect(JSON.stringify(report)).not.toContain("192.0.2.1");
+  expect(markdown).not.toContain("192.0.2.1");
+});
+
+it("still checks the last router command when a continuation is cut off at EOF", async () => {
+  const { env, write } = workspace();
+  write("router-apply.sh", "passwd \\");
+  write("99-vps-smooth-router.conf", "iptables -F \\");
+  const { outputs, report } = await runAction({ ...env, INPUT_ANNOTATE: "false" });
+  expect(outputs).toMatchObject({ passed: false, "error-count": 2 });
+  expect(report.findings).toMatchObject([
+    { file: "99-vps-smooth-router.conf", line: 1, title: "Firewall flush" },
+    { file: "router-apply.sh", line: 1, title: "Password change" }
+  ]);
+});
+
+it("checks both sysctl limits and router commands in the router configuration without double counting", async () => {
+  const { env, write } = workspace();
+  write("99-vps-smooth-router.conf", "net.core.rmem_max = 67108864\niptables -F\npasswd\n");
+  const { outputs, report } = await runAction({ ...env, INPUT_ANNOTATE: "false" });
+  expect(outputs).toMatchObject({ passed: false, "error-count": 3, score: 25 });
+  expect(report.findings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ruleId: "VS-OCI-001", line: 1 }),
+    expect.objectContaining({ ruleId: "VS-RTR-SCRIPT", line: 2 }),
+    expect.objectContaining({ ruleId: "VS-RTR-SCRIPT", line: 3 })
+  ]));
 });
 
 it("applies info thresholds without penalizing the probe score or annotating info", async () => {

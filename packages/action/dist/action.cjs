@@ -9,7 +9,7 @@ var import_node_fs = require("node:fs");
 var import_node_path = require("node:path");
 
 // ../core/dist/version.js
-var CORE_VERSION = "0.1.0";
+var CORE_VERSION = "1.0.0";
 
 // ../core/dist/profiles.js
 var VPS_PROFILES = [
@@ -352,7 +352,15 @@ var RULE_CATALOG = [
   rule("VS-OCI-005", "warning", "oci", "Boot volume pressure", "启动卷空间紧张", "Disk or journal usage is high for this volume.", "磁盘使用率或系统日志占用过高。", "Check disk consumers and set journald SystemMaxUse.", "排查磁盘占用，并设置 journald 的 SystemMaxUse。"),
   rule("VS-SEC-001", "error", "security", "SSH password authentication", "SSH 密码认证已开启", "The server accepts password authentication.", "服务器允许密码认证。", "Verify key access in a second session before disabling password authentication.", "先在第二个会话验证密钥登录，再关闭密码认证。"),
   rule("VS-SEC-002", "warning", "security", "Unrestricted root login", "允许 root 直接登录", "The root login policy permits password login.", "root 登录策略允许使用密码。", "Verify another administrator account before restricting PermitRootLogin.", "限制 PermitRootLogin 之前先验证其他管理员账号可用。"),
-  rule("VS-SEC-003", "warning", "security", "TCP MTU probing disabled", "TCP MTU 探测已禁用", "TCP cannot use MTU probing to recover from black holes.", "TCP 无法借助 MTU 探测从黑洞中恢复。", "Enable net.ipv4.tcp_mtu_probing on constrained routes.", "在受限路由上启用 net.ipv4.tcp_mtu_probing。")
+  rule("VS-SEC-003", "warning", "security", "TCP MTU probing disabled", "TCP MTU 探测已禁用", "TCP cannot use MTU probing to recover from black holes.", "TCP 无法借助 MTU 探测从黑洞中恢复。", "Enable net.ipv4.tcp_mtu_probing on constrained routes.", "在受限路由上启用 net.ipv4.tcp_mtu_probing。"),
+  rule("VS-RTR-001", "warning", "router", "Strict reverse path filtering", "旁路由反向路径检查过严", "Strict rp_filter can drop asymmetric return traffic and stall SSH.", "严格的 rp_filter 可能丢弃非对称回程流量，导致 SSH 卡顿。", "Set rp_filter to 0 on the side router and verify the forwarding interfaces.", "将旁路由的 rp_filter 设为 0 并检查转发接口。"),
+  rule("VS-RTR-002", "warning", "router", "TCP MSS clamping disabled", "未启用 TCP MSS 钳制", "Large TCP segments may stall on PPPoE or tunnel paths.", "PPPoE 或隧道路径上的 TCP 大包可能因 MTU 黑洞而停滞。", "Enable mtu_fix on OpenWrt or verify MSS clamping on the Linux forwarding path.", "在 OpenWrt 上启用 mtu_fix，或检查 Linux 转发路径的 MSS 钳制。"),
+  rule("VS-RTR-003", "warning", "router", "Limited conntrack capacity", "连接跟踪容量不足", "The connection table is small or over 75% full. New sessions may fail.", "连接跟踪表过小或使用率超过 75%，新连接可能失败。", "Size nf_conntrack_max for RAM and check peak usage.", "按内存配置 nf_conntrack_max 并检查峰值使用率。"),
+  rule("VS-RTR-004", "warning", "router", "Short TCP conntrack timeout", "TCP 连接跟踪超时过短", "An idle SSH session may lose its NAT mapping.", "空闲 SSH 会话的 NAT 映射可能提前失效。", "Allow 7200 seconds for established connections and send SSH keepalives more often.", "将已建立连接的超时设为 7200 秒，并在超时前定期发送 SSH 保活消息。"),
+  rule("VS-RTR-005", "warning", "router", "Router BBR inactive", "路由器未启用 BBR", "The kernel offers BBR but another controller is selected.", "内核支持 BBR，但当前未选用。", "Use BBR for TCP connections originating on the router.", "为路由器本机发起的 TCP 连接启用 BBR。"),
+  rule("VS-RTR-006", "info", "router", "Queueing delay under load", "高负载下可能出现排队延迟", "The default queue may allow bufferbloat on a busy link.", "链路繁忙时默认队列可能造成缓冲膨胀。", "Check support for fq_codel, CAKE or fq and test latency under load.", "检查内核对 fq_codel、CAKE 或 fq 的支持，并测试负载下的时延。"),
+  rule("VS-RTR-007", "info", "router", "Packet steering disabled", "未启用多核数据包调度", "Packet processing can concentrate on one CPU core.", "数据包处理可能集中在单个 CPU 核心上。", "Enable packet steering on multi-core OpenWrt routers.", "在多核 OpenWrt 路由器上启用数据包调度。"),
+  rule("VS-RTR-008", "warning", "router", "Side router accepts ICMP redirects", "旁路由接受 ICMP 重定向", "Redirects can change the return path of an active session.", "重定向可能改变现有会话的回程路径。", "Set accept_redirects to 0 on the side router.", "将旁路由的 accept_redirects 设为 0。")
 ];
 function finding(ruleId, evidence, severity) {
   const definition = RULE_CATALOG.find((item) => item.ruleId === ruleId);
@@ -444,13 +452,21 @@ function scoreFindings(findings) {
   const penalty = { error: 25, warning: 10, info: 0 };
   return Math.max(0, 100 - findings.reduce((sum, item) => sum + penalty[item.severity], 0));
 }
-function summarize(probe, bandwidth, findings) {
-  const { reachable, preferredFamily, effectiveRttMs, p95RttMs, jitterMs, lossRate, effectiveMtu } = linkMetrics(probe);
-  const bdpBytes = computeBdpBytes(bandwidth, effectiveRttMs ?? 0);
+function summarizeFindings(findings, reachable = true) {
   const score = reachable ? scoreFindings(findings) : 0;
   return {
     score,
     grade: grade(score),
+    errorCount: findings.filter((item) => item.severity === "error").length,
+    warningCount: findings.filter((item) => item.severity === "warning").length,
+    infoCount: findings.filter((item) => item.severity === "info").length
+  };
+}
+function summarize(probe, bandwidth, findings) {
+  const { reachable, preferredFamily, effectiveRttMs, p95RttMs, jitterMs, lossRate, effectiveMtu } = linkMetrics(probe);
+  const bdpBytes = computeBdpBytes(bandwidth, effectiveRttMs ?? 0);
+  return {
+    ...summarizeFindings(findings, reachable),
     preferredFamily,
     effectiveRttMs,
     p95RttMs,
@@ -459,9 +475,6 @@ function summarize(probe, bandwidth, findings) {
     effectiveMtu,
     bdpBytes,
     bdpMb: bdpBytes / (1024 * 1024),
-    errorCount: findings.filter((item) => item.severity === "error").length,
-    warningCount: findings.filter((item) => item.severity === "warning").length,
-    infoCount: findings.filter((item) => item.severity === "info").length,
     dimensionScores: categories.map((category) => {
       const matching = findings.filter((item) => item.category === category);
       return { category, score: scoreFindings(matching), findingCount: matching.length };
@@ -506,6 +519,7 @@ function analyzeLinkAndPlan(probe, options = {}) {
 }
 
 // ../core/dist/static-audit.js
+var firewallFlush = /(?:^|\s|\/)ip6?tables(?:-legacy|-nft)?\s+(?:\S+\s+)*(?:-F|--flush)(?:\s|$)/;
 function lines(content) {
   return content.split(/\r?\n/).map((text, i) => ({
     line: i + 1,
@@ -518,7 +532,7 @@ function auditSysctlText(content, profileId) {
   const settings = /* @__PURE__ */ new Map();
   for (const { text, line } of lines(content)) {
     for (const command of text.split(/[;&|]/)) {
-      if (/(?:^|\s|\/)ip6?tables(?:-legacy|-nft)?\s+(?:\S+\s+)*(?:-F|--flush)(?:\s|$)/.test(command)) {
+      if (firewallFlush.test(command)) {
         findings.push({
           ...finding("VS-OCI-003", "#" + line, "error"),
           title: "Firewall flush",
@@ -556,6 +570,54 @@ function auditSysctlText(content, profileId) {
       findings.push(finding("VS-OCI-004", where));
     } else if (key === "net.ipv4.tcp_mtu_probing" && value === "0") {
       findings.push(finding("VS-SEC-003", where));
+    }
+  }
+  return findings;
+}
+function* routerCommands(content) {
+  let pending = "";
+  let start = 1;
+  for (const [index, raw] of content.split(/\r?\n/).entries()) {
+    if (!pending)
+      start = index + 1;
+    const text = pending + raw.replace(/"[^"]*"|'[^']*'|(?:^|\s)#.*/g, (part) => part.trimStart().startsWith("#") ? "" : part);
+    if (text.endsWith("\\")) {
+      pending = text.slice(0, -1);
+      continue;
+    }
+    pending = "";
+    for (const part of text.split(/[;&|]/)) {
+      const command = part.replace(/['"]/g, "").trim();
+      if (command)
+        yield { command, line: start };
+    }
+  }
+}
+function auditRouterScriptText(content) {
+  const findings = [];
+  function reject(line, title, titleZh, message, messageZh) {
+    findings.push({
+      ruleId: "VS-RTR-SCRIPT",
+      severity: "error",
+      category: "router",
+      evidence: "#" + line,
+      title,
+      titleZh,
+      message,
+      messageZh,
+      recommendation: "Remove this command and preserve the existing router configuration.",
+      recommendationZh: "删除该命令并保留路由器现有配置。"
+    });
+  }
+  for (const { command, line } of routerCommands(content)) {
+    if (firewallFlush.test(command)) {
+      reject(line, "Firewall flush", "清空防火墙", "Flushing rules can interrupt SSH and expose services.", "清空规则可能中断 SSH 并暴露服务。");
+    }
+    if (/(?:^|\s|\/)uci\s+(?:\S+\s+)*(?:set\s+network\.lan\.(?:ipaddr|gateway)|delete\s+network\.lan)(?=[.=\s]|$)/.test(command)) {
+      reject(line, "LAN configuration change", "修改 LAN 配置", "Changing or deleting the LAN configuration can cut off router access.", "修改或删除 LAN 配置可能导致路由器失联。");
+    }
+    if (/(?:^|\s)(?:\/(?:usr\/)?s?bin\/)?passwd(?:\s|$)/.test(command)) {
+      reject(line, "Password change", "修改密码", "Changing a password may lock out the administrator.", "修改密码可能导致管理员无法登录。");
     }
   }
   return findings;
@@ -742,6 +804,48 @@ var PRESET_SCENARIOS = [
     options: { profileId: "oci-amd-micro" }
   }
 ];
+function n1(tuned) {
+  return {
+    osFamily: "openwrt",
+    distro: "OpenWrt 23.05",
+    arch: "aarch64",
+    kernel: "6.1",
+    ramMb: 2048,
+    cpuCores: 4,
+    sshDaemon: "dropbear",
+    isSideRouter: true,
+    lanIface: "br-lan",
+    wanMtu: 1492,
+    availableCongestion: ["reno", "cubic", "bbr"],
+    congestionControl: tuned ? "bbr" : "cubic",
+    availableQdiscs: ["pfifo_fast", "fq_codel", "fq"],
+    defaultQdisc: tuned ? "fq_codel" : "pfifo_fast",
+    rpFilter: tuned ? 0 : 1,
+    acceptRedirects: tuned ? 0 : 1,
+    mtuFixEnabled: tuned,
+    conntrackMax: tuned ? 65536 : 16384,
+    conntrackCount: 13200,
+    conntrackTcpEstablished: tuned ? 7200 : 300,
+    flowOffloading: 0,
+    packetSteering: tuned
+  };
+}
+var ROUTER_PRESETS = [
+  {
+    id: "openwrt-n1-before",
+    label: "Phicomm N1 · Before tuning",
+    labelZh: "斐讯 N1 旁路由 · 优化前",
+    profileId: "openwrt-arm-side",
+    snapshot: n1(false)
+  },
+  {
+    id: "openwrt-n1-after",
+    label: "Phicomm N1 · After tuning",
+    labelZh: "斐讯 N1 旁路由 · 优化后",
+    profileId: "openwrt-arm-side",
+    snapshot: n1(true)
+  }
+];
 
 // dist/manifest.js
 var INPUT_DEFAULTS = {
@@ -915,6 +1019,8 @@ function classify(file, explicit) {
   }
   if (name === "ssh_config" || name.endsWith(".sshconfig") || name === "config" && (0, import_node_path.basename)((0, import_node_path.dirname)(file)) === ".ssh")
     return "ssh";
+  if (name === "router-apply.sh" || name === "router-rollback.sh")
+    return "router";
   if (name === "apply.sh" || name.endsWith(".conf") && (explicit || name.includes("vps-smooth")) || explicit && name.endsWith(".sh"))
     return "sysctl";
   if (explicit)
@@ -938,8 +1044,12 @@ function load(file, workspace, explicit) {
       throw new InputError("Expected a valid HostProbeReport in the specified JSON file");
     return;
   }
-  if (!explicit && (0, import_node_path.basename)(file).toLowerCase() === "apply.sh" && !/\bvps[- ]smooth\b/i.test(content))
+  const name = (0, import_node_path.basename)(file).toLowerCase();
+  if (!explicit && name === "apply.sh" && !/\bvps[- ]smooth\b/i.test(content))
     return;
+  if (kind === "sysctl" && name === "99-vps-smooth-router.conf") {
+    return { path, kind, content, routerConfig: true };
+  }
   return { path, kind, content };
 }
 function* auditFiles(workspace, inputs) {
@@ -1082,7 +1192,19 @@ function audit(file, { profile, clientOs }) {
     const plan = analyzeLinkAndPlan(file.probe, { profileId: profile, clientOs });
     return { score: plan.summary.score, findings: plan.findings };
   }
-  const findings = file.kind === "ssh" ? auditSshConfigText(file.content, clientOs) : auditSysctlText(file.content, profile);
+  let findings;
+  if (file.kind === "ssh") {
+    findings = auditSshConfigText(file.content, clientOs);
+  } else if (file.kind === "sysctl" && !file.routerConfig) {
+    findings = auditSysctlText(file.content, profile);
+  } else {
+    const content = file.content.endsWith("\\") ? file.content + "\n" : file.content;
+    findings = auditRouterScriptText(content);
+    if (file.kind === "sysctl") {
+      const settings = auditSysctlText(file.content, profile).filter((f) => f.ruleId !== "VS-OCI-003");
+      findings.push(...settings);
+    }
+  }
   const penalty = { error: 25, warning: 10, info: 0 };
   const cost = findings.reduce((total, f) => total + penalty[f.severity], 0);
   return { score: Math.max(0, 100 - cost), findings };

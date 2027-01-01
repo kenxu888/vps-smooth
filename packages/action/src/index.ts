@@ -1,4 +1,4 @@
-export const PACKAGE_VERSION = "0.1.0";
+export { ACTION_VERSION as PACKAGE_VERSION } from "./action.js";
 export * from "./action.js";
 export * from "./github.js";
 export * from "./inputs.js";

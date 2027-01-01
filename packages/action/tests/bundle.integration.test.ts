@@ -5,6 +5,8 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { analyzeRouterAndPlan, createSimulatedProbe } from "@vps-smooth/core";
+import { generateRouterBundle } from "@vps-smooth/generator";
 import { ACTION_OUTPUT_NAMES } from "../src/manifest.js";
 import { workspace } from "./support.js";
 
@@ -46,6 +48,44 @@ it("runs the actual bundle, publishes reports and exits with a failed check with
   expect(report.findings[0]).toMatchObject({ ruleId: "VS-OCI-003", file: "apply.sh", line: 3 });
 });
 
+it("audits a generated OpenWrt bundle alongside a probe, VPS sysctl and SSH config", () => {
+  const ctx = workspace();
+  const router = generateRouterBundle(analyzeRouterAndPlan({ osFamily: "openwrt" }));
+  ctx.write("router/router-apply.sh", router.routerApplyScript);
+  ctx.write("router/router-rollback.sh", router.routerRollbackScript);
+  ctx.write("router/99-vps-smooth-router.conf", router.routerSysctlConf);
+  ctx.write("probe.json", JSON.stringify(createSimulatedProbe()));
+  ctx.write("99-vps-smooth.conf", "net.ipv4.tcp_mtu_probing = 1\n");
+  ctx.write("ssh_config", "Host *\nServerAliveInterval 15\n");
+  const child = run(ctx);
+  expect(child.stderr).toBe("");
+  expect(child.status).toBe(0);
+  const values = outputs(ctx.env.GITHUB_OUTPUT);
+  expect(values).toMatchObject({ passed: "true", "error-count": "0" });
+  const report = JSON.parse(readFileSync(values["report-json-path"]!, "utf8"));
+  expect(report.files).toHaveLength(6);
+});
+
+it("rejects a router LAN change in the standalone bundle without executing the script", () => {
+  const ctx = workspace();
+  ctx.write("router-apply.sh", "#!/bin/sh\necho executed > sentinel\nuci set network.lan.ipaddr=192.0.2.1\n");
+  ctx.write("router-rollback.sh", "#!/bin/sh\necho executed > sentinel\n");
+  ctx.write("99-vps-smooth-router.conf", "net.ipv4.tcp_mtu_probing = 1\n");
+  const child = run(ctx);
+  expect(child.stderr).toBe("");
+  expect(child.status).toBe(1);
+  expect(child.stdout).toContain("::error file=router-apply.sh,line=3,title=VS-RTR-SCRIPT");
+  expect(child.stdout).not.toContain("192.0.2.1");
+  expect(existsSync(join(ctx.dir, "sentinel"))).toBe(false);
+  const values = outputs(ctx.env.GITHUB_OUTPUT);
+  expect(values).toMatchObject({ score: "92", passed: "false", "error-count": "1" });
+  const report = JSON.parse(readFileSync(values["report-json-path"]!, "utf8"));
+  expect(report.files).toHaveLength(3);
+  expect(report.findings).toMatchObject([
+    { ruleId: "VS-RTR-SCRIPT", severity: "error", file: "router-apply.sh", line: 3 }
+  ]);
+});
+
 it("succeeds with warnings at the default threshold and respects runner input names", () => {
   const ctx = workspace();
   ctx.write(".ssh/config", "Host *\nControlMaster auto\nServerAliveInterval 15\n");
@@ -68,8 +108,8 @@ it("reproduces the checked-in LF-only bundle byte for byte", () => {
   const digest = () => createHash("sha256").update(readFileSync(bundle)).digest("hex");
   const expected = digest();
   const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-  execFileSync(process.execPath, [tsc, "-p", "tsconfig.json"], { cwd: pkg });
   for (let i = 0; i < 2; i++) {
+    execFileSync(process.execPath, [tsc, "-p", "tsconfig.json"], { cwd: pkg });
     execFileSync(process.execPath, ["scripts/bundle.mjs"], { cwd: pkg });
     expect(digest()).toBe(expected);
   }
