@@ -5,6 +5,7 @@ import { buildTuningComparison, createSimulatedProbe } from "@vps-smooth/core";
 import type { RemoteScriptResult, SshConnectionInput } from "@vps-smooth/probe";
 import { defaultOs, detectOsLocale } from "../src/args.js";
 import { startUiServer, type UiOptions, type UiServer } from "../src/ui.js";
+import { verification } from "./connectivity.js";
 import { loopback } from "./loopback.js";
 
 const listeners = new Set<UiServer>();
@@ -225,6 +226,7 @@ describe("loopback workbench", () => {
     const order: string[] = [];
     let script = "";
     const ui = await listen({
+      verifyPostTuningConnectivity: async () => { order.push("verify"); return verification(); },
       probeHost: async () => { order.push("probe"); return report; },
       inspectRemoteViaSsh: async () => {
         order.push("inspect");
@@ -237,7 +239,7 @@ describe("loopback workbench", () => {
       }
     });
     const result = await api(ui, "tune-vps", { conn: vpsConn });
-    expect(order).toEqual(["probe", "inspect", report.host + " bash", "probe", "inspect"]);
+    expect(order).toEqual(["probe", "inspect", report.host + " bash", "verify", "probe", "inspect"]);
     expect(result.ok).toBe(true);
     expect(script === result.bundle.applyScript).toBe(true);
     expect(result.exec.stdout).toBe("echo [REDACTED]");
@@ -245,6 +247,7 @@ describe("loopback workbench", () => {
     expect(result.afterPlan.probe.remote.swapMb).toBe(2048);
     expect(result.comparison).toEqual(buildTuningComparison({
       mode: "vps-only", beforeVps: result.beforePlan, afterVps: result.afterPlan,
+      connectivity: verification(),
       backups: { vpsBackupDir: exec.backupDir }, timestamp: result.comparison.timestamp
     }));
   });
@@ -268,6 +271,7 @@ describe("loopback workbench", () => {
   it("preserves generated scripts and comparison keys when the credential overlaps ordinary text", async () => {
     let executed = "";
     const ui = await listen({
+      verifyPostTuningConnectivity: async () => verification(),
       probeHost: async () => report, inspectRemoteViaSsh: async () => ({}),
       executeRemoteScript: async (conn, script) => {
         executed = script;
@@ -285,6 +289,7 @@ describe("loopback workbench", () => {
     let applied = false;
     const actions: string[] = [];
     const ui = await listen({
+      verifyPostTuningConnectivity: async () => { actions.push("verify"); return verification(); },
       inspectRouterViaSsh: async () => {
         actions.push("inspect");
         return applied ? { ...router, rpFilter: 0, mtuFixEnabled: true } : router;
@@ -300,11 +305,12 @@ describe("loopback workbench", () => {
     expect(preview).toMatchObject({ dryRun: true, beforeRouter: { profile: { id: request.routerProfileId } } });
     expect(actions).toEqual(["inspect"]);
     const result = await api(ui, "tune-router", request);
-    expect(actions).toEqual(["inspect", "inspect", "router.invalid sh", "inspect"]);
+    expect(actions).toEqual(["inspect", "inspect", "router.invalid sh", "verify", "inspect"]);
     expect(result.ok).toBe(true);
     expect(result.comparison.routerResolvedCount).toBeGreaterThan(0);
     expect(result.comparison).toEqual(buildTuningComparison({
       mode: "router-only", beforeRouter: result.beforeRouter, afterRouter: result.afterRouter,
+      connectivity: verification(),
       backups: { routerBackupDir: "/backup/router" }, timestamp: result.comparison.timestamp
     }));
   });
@@ -313,6 +319,7 @@ describe("loopback workbench", () => {
     const order: string[] = [];
     const scripts: string[] = [];
     const ui = await listen({
+      verifyPostTuningConnectivity: async () => { order.push("verify"); return verification(); },
       probeHost: async () => { order.push("probe"); return report; },
       inspectRemoteViaSsh: async () => { order.push("vps"); return { swapMb: scripts.length ? 2048 : 0 }; },
       inspectRouterViaSsh: async () => { order.push("router"); return { ...router, mtuFixEnabled: !!scripts.length }; },
@@ -331,14 +338,47 @@ describe("loopback workbench", () => {
     expect(preview.dualBundle.vps.applyScript).not.toContain("ensure_accept -p tcp --dport 443");
     expect(order.splice(0)).toEqual(["probe", "vps", "router"]);
     const result = await api(ui, "tune-dual", request);
-    expect(order).toEqual(["probe", "vps", "router", "router.invalid sh", report.host + " bash", "probe", "vps", "router"]);
+    expect(order).toEqual(["probe", "vps", "router", "router.invalid sh", report.host + " bash",
+      "verify", "probe", "vps", "router"]);
     expect(result.ok).toBe(true);
     expect(scripts).toEqual([result.dualBundle.router.routerApplyScript, result.dualBundle.vps.applyScript]);
     expect(result.comparison).toEqual(buildTuningComparison({
       mode: "dual-sync", beforeVps: result.beforeDual.vps, afterVps: result.afterDual.vps,
+      connectivity: verification(),
       beforeRouter: result.beforeDual.router, afterRouter: result.afterDual.router,
       backups: { vpsBackupDir: "/backup/bash", routerBackupDir: "/backup/sh" }, timestamp: result.comparison.timestamp
     }));
+  });
+
+  it.each(["tune-vps", "tune-dual"])("returns HTTP 200 and scrubbed comparisons on success and recovery for %s", async path => {
+    const request = path === "tune-vps" ? { conn: vpsConn } : { vpsConn, routerConn };
+    for (const failed of [undefined, "internet"] as const) {
+      const ui = await listen({
+        probeHost: async () => report,
+        inspectRemoteViaSsh: async () => ({ congestionControl: "cubic" }),
+        inspectRouterViaSsh: async () => router,
+        executeRemoteScript: async conn => ({ ...exec, stdout: conn.password ?? "" }),
+        verifyPostTuningConnectivity: async options => {
+          const detail = [options.vpsConn?.password, options.routerConn?.password].filter(Boolean).join(" ");
+          return verification(failed, detail);
+        }
+      });
+      const result = await api(ui, path, request, 200);
+      expect(result.ok).toBe(!failed);
+      expect(result.comparison.deliveryStatus).toBe(failed ? "rolled-back-on-check-failure" : "verified-delivered");
+      expect(result.comparison.beforeIssues.length).toBeGreaterThan(0);
+      expect(result.comparison.connectivity).toEqual(result.connectivity);
+      const redacted = path === "tune-vps" ? "[REDACTED]" : "[REDACTED] [REDACTED]";
+      expect(result.connectivity).toMatchObject({
+        allPassed: !failed, intranetPassed: true, internetPassed: !failed,
+        checks: [{ detail: redacted }, { detailZh: redacted, passed: !failed }]
+      });
+      if (failed) {
+        expect(result).toMatchObject({ autoRolledBack: true, rollbackSucceeded: true,
+          connectivity: { autoRolledBack: true, rollbackSucceeded: true } });
+        expect(result.error).toBe(result.connectivity.summaryText);
+      }
+    }
   });
 
   it("uses clean rollback scripts for single or selected dual targets without inspection", async () => {
@@ -374,11 +414,13 @@ describe("loopback workbench", () => {
 
   it("retains execution and backup information if the router becomes unreachable after apply", async () => {
     const ui = await listen({
+      verifyPostTuningConnectivity: async () => verification(),
       inspectRouterViaSsh: vi.fn().mockResolvedValueOnce(router).mockRejectedValueOnce(new Error(routerConn.password)),
       executeRemoteScript: async () => exec
     });
     const result = await api(ui, "tune-router", { conn: routerConn });
     expect(result).toMatchObject({ ok: true, exec, comparisonError: expect.any(String) });
+    expect(result.connectivity).toEqual(verification());
     expect(result.comparison).toBeUndefined();
   });
 
