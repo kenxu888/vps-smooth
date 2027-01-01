@@ -1,5 +1,5 @@
 import type {
-  AuditFinding, LinkSummary, Locale, MultiNodeComparison, OptimizationPlan, PlanDiffReport
+  AuditFinding, LinkSummary, Locale, MultiNodeComparison, OptimizationPlan, PlanDiffReport, TuningComparisonReport
 } from "./types.js";
 
 export function formatNumber(value: number | undefined, unit = "", signed = false): string {
@@ -150,4 +150,71 @@ export function formatDiffText(diff: PlanDiffReport, locale: Locale = "en"): str
 
 export function formatDiffMarkdown(diff: PlanDiffReport, locale: Locale = "en"): string {
   return diffReport(diff, locale, true);
+}
+
+export function formatTuningComparisonMarkdown(comparison: TuningComparisonReport, locale: Locale = "zh"): string {
+  const { lines, t, heading, item, table, finish } = report(locale, true);
+  const { connectivity, beforeIssues, backups } = comparison;
+  const mode = {
+    "vps-only": t("VPS tuning", "VPS 单端优调"),
+    "router-only": t("Router tuning", "旁软路由单端优调"),
+    "dual-sync": t("VPS + Router sync", "VPS + 旁软路由双向优调")
+  }[comparison.mode];
+  const status = {
+    "verified-delivered": t("Intranet & Internet verified · Delivered safely", "内/外网双检通过 · 已安全交付"),
+    "rolled-back-on-check-failure": t("Connectivity check failed · Automatically rolled back", "内/外网验收未通过 · 已自动回滚保护"),
+    "rollback-failed": t("Connectivity check failed · Automatic rollback failed", "内/外网验收未通过 · 自动回滚失败（请手动检查备份）"),
+    "offline-demo": t("Offline simulation report", "离线演练示例报告")
+  }[comparison.deliveryStatus];
+  heading(`VPS Smooth · ${t("Tuning Comparison", "优调前后对比")} · ${mode} · ${comparison.timestamp}`);
+  lines.push(`> **${t("Delivery Status", "交付状态")} · ${status}**`);
+
+  heading(t("Score and Grade", "评分与等级"));
+  const before = `${comparison.beforeScore}/100 (${comparison.beforeGrade})`;
+  const after = `${comparison.afterScore}/100 (${comparison.afterGrade})`;
+  const resolved = comparison.resolvedFindings.length, remaining = comparison.remainingFindings.length;
+  lines.push(`**${before} → ${after} (${formatNumber(comparison.scoreDelta, "", true)})**`, "");
+  item(t(`${resolved} resolved · ${remaining} remaining`, `已修复 ${resolved} 项 · 仍需关注 ${remaining} 项`));
+
+  if (connectivity) {
+    heading(t("Connectivity Verification", "内外网连通性验收"));
+    item(t(connectivity.summaryText, connectivity.summaryTextZh));
+    lines.push("");
+    table([t("Scope", "范围"), t("Check Item", "检查项"), t("Result", "结果"), t("Latency (ms)", "延迟 (ms)"), t("Detail", "详情")],
+      connectivity.checks.map(check => [
+        check.scope === "intranet" ? t("Intranet", "内网") : t("Internet", "外网"),
+        `${t(check.label, check.labelZh)} (${check.target})`,
+        check.passed === true ? t("PASS", "通过") : t("FAIL", "失败"),
+        formatNumber(check.latencyMs),
+        t(check.detail ?? check.detailZh ?? "—", check.detailZh ?? check.detail ?? "—")
+      ]));
+  }
+
+  heading(t("Issues Detected Before Tuning", "优调前发现的问题清单"));
+  if (beforeIssues.length) {
+    const severity = { error: t("Error", "严重"), warning: t("Warning", "警告"), info: t("Info", "提示") };
+    table([
+      t("Source", "来源"), t("Severity", "严重程度"), t("Rule ID", "规则 ID"), t("Problem", "问题"),
+      t("Detail", "详情"), t("Suggested Fix", "修复建议"), t("Post-Tuning Status", "优调后状态")
+    ], beforeIssues.map(({ source, finding, status }) => [
+      source === "vps" ? "VPS" : t("Router", "旁软路由"), severity[finding.severity], finding.ruleId,
+      t(finding.title, finding.titleZh), t(finding.message, finding.messageZh),
+      t(finding.recommendation, finding.recommendationZh),
+      status === "resolved" ? t("Resolved", "已修复") : t("Remaining", "仍需关注")
+    ]));
+  } else {
+    item(t("No issues were detected before tuning.", "优调前未发现问题。"));
+  }
+
+  heading(t("Before vs After Metrics", "优调前后指标对比"));
+  table([t("Metric", "指标"), t("Before", "优调前"), t("After", "优调后"), t("Delta", "变化")],
+    comparison.metrics.map(metric => [t(metric.label, metric.labelZh), metric.before, metric.after, metric.deltaText]));
+
+  if (backups.sshConfigBackup || backups.vpsBackupDir || backups.routerBackupDir) {
+    heading(t("Backup Paths", "备份路径"));
+    if (backups.sshConfigBackup) item(t("SSH config", "SSH 配置") + " · " + backups.sshConfigBackup);
+    if (backups.vpsBackupDir) item("VPS · " + backups.vpsBackupDir);
+    if (backups.routerBackupDir) item(t("Router", "旁软路由") + " · " + backups.routerBackupDir);
+  }
+  return finish();
 }
