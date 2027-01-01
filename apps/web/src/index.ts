@@ -1,17 +1,19 @@
 import {
-  formatPlanJson, formatPlanMarkdown, type ClientOs, type VpsProfileId
+  formatPlanJson, formatPlanMarkdown, type ClientOs, type RouterProfileId, type TuningMode, type VpsProfileId
 } from "@vps-smooth/core";
 import { auditResults, findingResults } from "./audit.js";
 import { artifact, highlight, viewer } from "./config.js";
 import { modeText, render } from "./render.js";
+import { simulateTuning } from "./plans.js";
+import { runTuning, type Passwords } from "./tuning.js";
 import { parseBootstrap, readReports } from "./reports.js";
 import {
-  chooseRank, createState, currentPlan, files, loadReports, runLocal, selectNode, selectPreset,
-  setProfile, simulate, type Operation, type View
+  chooseRank, createState, currentPlan, loadReports, runLocal, selectNode, selectPreset,
+  setProfile, simulate, type AuthMode, type Device, type Operation, type Tab, type TuningAction, type View
 } from "./state.js";
 import { translate } from "./ui.js";
 
-export const WEB_VERSION = "0.1.0";
+export { WEB_VERSION } from "./render.js";
 
 function download(filename: string, content: string) {
   const link = document.createElement("a");
@@ -24,21 +26,62 @@ function download(filename: string, content: string) {
 
 function mount(root: HTMLElement) {
   const local = parseBootstrap(document.getElementById("vps-smooth-bootstrap")?.textContent);
-  const s = createState(local, document.documentElement.lang === "en" ? "en" : "zh");
-  const notice = document.getElementById("notice")!;
+  const s = createState(local);
+  const passwords: Passwords = {};
+  let opener = "";
+  function clearPasswordFields() {
+    for (const device of ["vps", "router"]) {
+      const input = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
+      if (input) input.value = input.placeholder = "";
+    }
+  }
+  function clearPasswords() {
+    delete passwords.vps;
+    delete passwords.router;
+    clearPasswordFields();
+  }
+  if (local) window.addEventListener("pagehide", clearPasswords);
   let timer: number;
-  function notify(zh: string, en: string) {
+  function notify(zh: string, en = zh) {
+    const notice = document.getElementById("dialog-notice") ?? document.getElementById("notice")!;
     clearTimeout(timer);
     notice.textContent = translate(s.locale)(zh, en);
     timer = window.setTimeout(() => { notice.textContent = ""; }, 4000);
   }
 
-  function draw() {
+  function draw(focus?: string) {
     document.documentElement.lang = s.locale;
     document.documentElement.dataset.theme = s.theme;
     document.getElementById("mode")!.textContent = modeText(s);
+    clearPasswordFields();
     root.innerHTML = render(s);
+    for (const device of ["vps", "router"] as const) {
+      const input = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
+      if (input && passwords[device]) input.placeholder = translate(s.locale)("已输入，重新输入可替换", "Entered · type to replace");
+    }
+    const sheet = root.querySelector<HTMLDialogElement>("dialog");
+    if (sheet) {
+      sheet.showModal();
+      sheet.addEventListener("cancel", event => {
+        event.preventDefault();
+        closeDialog();
+      });
+      root.querySelector<HTMLElement>("#sheet-title")?.focus();
+    } else if (focus) root.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
   }
+
+  function closeDialog() {
+    s.preview = undefined;
+    s.showResult = false;
+    draw(opener);
+  }
+
+  root.addEventListener("keydown", event => {
+    if (event.key === "Escape" && (s.preview || s.showResult)) {
+      event.preventDefault();
+      closeDialog();
+    }
+  });
 
   root.addEventListener("scroll", event => {
     const editor = event.target;
@@ -51,8 +94,12 @@ function mount(root: HTMLElement) {
   async function importFile(file: File, destination: string) {
     try {
       const reports = readReports(JSON.parse((await file.text()).replace(/^\uFEFF/, "")));
+      if (s.busy || s.preview || s.showResult) return;
       if (destination === "before" || destination === "after") s[destination] = reports[0]!;
-      else loadReports(s, reports, "import");
+      else {
+        clearPasswords();
+        loadReports(s, reports, "import");
+      }
       draw();
       notify("报告已导入", "Report imported");
     } catch {
@@ -63,6 +110,7 @@ function mount(root: HTMLElement) {
   async function execute(op: Operation) {
     const invalid = root.querySelector<HTMLInputElement>("input:invalid");
     if (invalid) return invalid.reportValidity();
+    if (op === "probe-many") clearPasswords();
     try {
       const task = runLocal(s, op);
       draw();
@@ -76,13 +124,64 @@ function mount(root: HTMLElement) {
     }
   }
 
+  async function tune(action: TuningAction) {
+    const t = translate(s.locale);
+    if (!s.local) {
+      if (action === "rollback") {
+        s.showResult = false;
+        s.result = undefined;
+        draw(opener);
+        notify("演练已撤销，未修改任何设备。", "Simulation undone. No devices changed.");
+      }
+      return;
+    }
+    const invalid = root.querySelector<HTMLInputElement>("input:invalid");
+    if (invalid) return invalid.reportValidity();
+    if (action === "preview") opener = '[data-action="preview"]';
+    try {
+      const task = runTuning(s, action, passwords);
+      draw();
+      await task;
+      if (action === "rollback") clearPasswords();
+      if (action !== "preview" && action !== "confirm") {
+        const messages = {
+          measure: t("实测完成", "Probe complete"),
+          "apply-ssh-config": t("已写入本机 ~/.ssh/config", "Updated ~/.ssh/config"),
+          "remove-ssh-config": t("已撤销 SSH 配置写入", "SSH config removed"),
+          rollback: t("已回滚，请重新实测。", "Rolled back. Probe again to refresh.")
+        };
+        notify(messages[action]);
+      }
+    } catch {
+      if (action === "confirm" || action === "rollback") {
+        notify("未能确认操作结果，请检查远端状态并重新实测。", "Could not verify completion. Check the devices and probe again.");
+      } else notify("操作未完成，请检查连接、端口和本机 CLI 版本。", "Operation incomplete. Check connection details, ports and the local CLI version.");
+    } finally {
+      draw(action === "confirm" ? opener : `[data-action="${action}"]`);
+    }
+  }
+
   root.addEventListener("click", async event => {
     const button = (event.target as Element).closest("button");
-    if (!button) return;
-    const { view, os, profile, tab, action } = button.dataset;
+    if (!button || button.disabled || s.busy) return;
+    const { view, os, profile, tab, action, mode, routerProfile, auth } = button.dataset;
+    if (mode && mode !== s.mode) {
+      clearPasswords();
+      s.mode = mode as TuningMode;
+      s.tab = mode === "router-only" ? "routerApplyScript" : "applyScript";
+    }
+    if (auth) {
+      const device = button.closest<HTMLElement>("[data-device]")!.dataset.device as Device;
+      const conn = device === "vps" ? s : s.router;
+      if (conn.authMode === auth) return;
+      delete passwords[device];
+      conn.authMode = auth as AuthMode;
+      return draw(`[data-device="${device}"] [data-auth="${auth}"]`);
+    }
+    if (routerProfile) s.routerProfile = routerProfile as RouterProfileId;
     if (view) s.view = view as View;
     if (profile) setProfile(s, profile as VpsProfileId);
-    if (tab) s.tab = tab as keyof typeof files;
+    if (tab) s.tab = tab as Tab;
     if (os) {
       s.os = os as ClientOs;
       s.draft = undefined;
@@ -90,14 +189,40 @@ function mount(root: HTMLElement) {
     switch (action) {
       case "theme": s.theme = s.theme === "light" ? "dark" : "light"; break;
       case "locale": s.locale = s.locale === "zh" ? "en" : "zh"; break;
-      case "reset": selectPreset(s, s.preset || createState().preset); break;
+      case "reset": clearPasswords(); selectPreset(s, s.preset || createState().preset); break;
       case "reset-diff": {
         const defaults = createState();
+        s.result = undefined;
         s.before = defaults.before;
         s.after = defaults.after;
         break;
       }
       case "restore": s.draft = undefined; break;
+      case "measure": case "preview": case "confirm": case "rollback":
+      case "apply-ssh-config": case "remove-ssh-config": return tune(action);
+      case "simulate":
+        if (s.local) return;
+        opener = '[data-action="simulate"]';
+        try { simulateTuning(s); } catch {
+          return notify("请检查端口设置。", "Check port settings.");
+        }
+        break;
+      case "close-dialog": return closeDialog();
+      case "full-comparison":
+        s.showResult = false;
+        s.view = "diff";
+        draw('[data-view="diff"]');
+        window.scrollTo(0, 0);
+        return;
+      case "copy-summary":
+        if (!s.result) return;
+        try {
+          await navigator.clipboard.writeText(translate(s.locale)(s.result.summaryTextZh, s.result.summaryText));
+          notify("已复制对比摘要", "Summary copied");
+        } catch {
+          notify("无法访问剪贴板。", "Clipboard unavailable.");
+        }
+        return;
       case "probe": case "probe-many": case "inspect": return execute(action);
       case "markdown": return download("plan.md", formatPlanMarkdown(currentPlan(s), s.locale));
       case "json": return download("plan.json", formatPlanJson(currentPlan(s)));
@@ -114,19 +239,24 @@ function mount(root: HTMLElement) {
         return;
       }
       default:
-        if (action?.startsWith("choose-")) chooseRank(s, Number(action.slice(7)));
+        if (action?.startsWith("choose-")) {
+          clearPasswords();
+          chooseRank(s, Number(action.slice(7)));
+        }
     }
-    draw();
+    draw(mode ? `[data-mode="${mode}"]` : undefined);
     if (view || action?.startsWith("choose-")) window.scrollTo(0, 0);
   });
 
   root.addEventListener("change", event => {
+    if (s.busy) return;
     const input = event.target;
     if (input instanceof HTMLSelectElement) {
       switch (input.name) {
-        case "preset": selectPreset(s, input.value); break;
+        case "preset": clearPasswords(); selectPreset(s, input.value); break;
+        case "routerProfile": s.routerProfile = input.value as RouterProfileId; break;
         case "profile": setProfile(s, input.value as VpsProfileId); break;
-        case "node": selectNode(s, Number(input.value)); break;
+        case "node": clearPasswords(); selectNode(s, Number(input.value)); break;
         case "severity": s.severity = input.value; break;
       }
       draw();
@@ -149,17 +279,37 @@ function mount(root: HTMLElement) {
   });
 
   root.addEventListener("input", event => {
+    if (s.busy) return;
     const input = event.target;
     if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return;
     const { name, value } = input;
+    const device = input.closest<HTMLElement>("[data-device]")?.dataset.device as Device | undefined;
+    if (device) {
+      const conn = device === "vps" ? s : s.router;
+      if (input.type === "password") {
+        passwords[device] = value;
+        input.placeholder = "";
+      } else if (name === "keyPath") conn.keyPath = value;
+      else if (name === "host" || name === "user" || name === "port") {
+        delete passwords[device];
+        const password = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
+        if (password) password.value = password.placeholder = "";
+        if (device === "router") s.snapshot = undefined;
+        else s.draft = undefined;
+        if (name === "port") {
+          if (input.validity.valid) conn.port = Number(value);
+        } else conn[name] = value;
+      }
+      return;
+    }
     if (!input.validity.valid) return;
     switch (name) {
       case "query":
         s.query = value;
         root.querySelector("#findings")!.innerHTML = findingResults(s);
         return;
-      case "host": case "targets": case "inspectTarget": s[name] = value; return;
-      case "count": case "port": s[name] = Number(value); return;
+      case "targets": case "inspectTarget": s[name] = value; return;
+      case "count": s.count = Number(value); return;
       case "editor":
         s.draft = value;
         root.querySelector("pre code")!.innerHTML = highlight(value) + "\n";
@@ -178,12 +328,16 @@ function mount(root: HTMLElement) {
         return;
       default: return;
     }
-    if (s.view === "ssh") s.draft = undefined;
+    if (s.view === "ssh") {
+      s.draft = undefined;
+      if (name === "user") delete passwords.vps;
+    }
     root.querySelector("#viewer")!.innerHTML = viewer(s);
   });
 
   for (const type of ["dragover", "dragleave", "drop"]) {
     root.addEventListener(type, event => {
+      if (s.busy) return;
       const drop = (event.target as Element).closest<HTMLElement>("[data-drop]");
       if (!drop) return;
       event.preventDefault();

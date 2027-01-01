@@ -1,6 +1,7 @@
 import {
   PRESET_SCENARIOS, analyzeLinkAndPlan, createSimulatedProbe, diffPlans, getVpsProfile,
-  inferProfileFromRemote, rankNodes, type HostProbeReport, type Locale, type VpsProfileId
+  detectDefaultLocale, inferProfileFromRemote, rankNodes, type HostProbeReport, type Locale, type VpsProfileId,
+  type RouterProfileId, type RouterSystemSnapshot, type TuningComparisonReport, type TuningMode
 } from "@vps-smooth/core";
 import { sanitizePort } from "@vps-smooth/generator";
 import { readReports, snapshot, type Bootstrap } from "./reports.js";
@@ -10,6 +11,15 @@ export const files = {
   applyScript: "apply.sh", rollbackScript: "rollback.sh",
   sysctlConf: "99-vps-smooth.conf", auditPlanMarkdown: "audit-plan.md"
 };
+export const routerFiles = { routerApplyScript: "router-apply.sh", routerRollbackScript: "router-rollback.sh" };
+export const dualFile = { dualAuditPlanMarkdown: "dual-audit-plan.md" };
+export type Tab = keyof typeof files | keyof typeof routerFiles | keyof typeof dualFile;
+export type Device = "vps" | "router";
+export type AuthMode = "agent" | "key" | "password";
+export type TuningAction = "measure" | "apply-ssh-config" | "remove-ssh-config" | "preview" | "confirm" | "rollback";
+export interface Preview {
+  scripts: { name: string; content: string; target: string; settings: string[] }[];
+}
 export type View = typeof views[number];
 export type Source = "preset" | "live" | "import" | "simulation";
 export type Operation = "probe" | "probe-many" | "inspect";
@@ -29,7 +39,11 @@ function simulation(r: HostProbeReport) {
   };
 }
 
-export function createState(local?: Bootstrap, locale: Locale = "zh") {
+function browserLocale() {
+  return detectDefaultLocale(typeof navigator === "undefined" ? [] : [...(navigator.languages ?? []), navigator.language]);
+}
+
+export function createState(local?: Bootstrap, locale: Locale = local?.defaultLocale ?? browserLocale()) {
   const state = {
     local, locale, theme: "light" as "light" | "dark", view: "probe" as View,
     source: "preset" as Source, preset: initial.id as string,
@@ -38,12 +52,20 @@ export function createState(local?: Bootstrap, locale: Locale = "zh") {
     os: local?.defaultOs ?? initial.options.clientOs!,
     alias: "", user: "", sshPort: 22, proxyJump: "", draft: undefined as string | undefined,
     host: "", port: 22, count: 8, includePmtu: false, inspectTarget: "", targets: "",
-    busy: undefined as Operation | undefined,
-    hardenSsh: false, applyFirewall: true, ports: "", tab: "applyScript" as keyof typeof files,
+    busy: undefined as Operation | TuningAction | undefined,
+    mode: "vps-only" as TuningMode, routerProfile: "openwrt-arm-side" as RouterProfileId,
+    authMode: "agent" as AuthMode, keyPath: "",
+    writtenAliases: {} as Partial<Record<Device, string>>,
+    router: { host: "", port: 22, user: "root", authMode: "agent" as AuthMode, keyPath: "" },
+    snapshot: undefined as RouterSystemSnapshot | undefined,
+    preview: undefined as Preview | undefined, result: undefined as TuningComparisonReport | undefined,
+    showResult: false,
+    hardenSsh: false, applyFirewall: true, ports: "", tab: "applyScript" as Tab,
     query: "", severity: "all",
     before: baseline.reports[0]!, after: baseline.reports[1]!
   };
-  if (local?.preloadedReports.length) loadReports(state, local.preloadedReports, "import");
+  if (local?.preloadedReports?.length) loadReports(state, local.preloadedReports, "import");
+  if (local) state.user = getVpsProfile(state.profile).vendor === "oci" ? "ubuntu" : "root";
   return state;
 }
 
@@ -75,7 +97,7 @@ export function selectPreset(s: State, id: string) {
   s.os = s.local?.defaultOs ?? preset.options.clientOs ?? "linux";
   s.bandwidth = preset.options.bandwidthMbps ?? getVpsProfile(s.profile).defaultBandwidthMbps;
   s.customBandwidth = false;
-  s.user = "";
+  s.user = s.local ? (getVpsProfile(s.profile).vendor === "oci" ? "ubuntu" : "root") : "";
   s.proxyJump = "";
   syncTarget(s);
 }
@@ -162,7 +184,7 @@ export function difference(s: State) {
   return diffPlans(analyzeLinkAndPlan(s.before), analyzeLinkAndPlan(s.after));
 }
 
-function request(s: State, op: Operation) {
+export function request(s: State, op: Operation) {
   if (op === "probe-many") {
     const targets = s.targets.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     if (!targets.length || targets.length > 12) throw Error("Expected 1–12 targets");
@@ -181,18 +203,26 @@ function request(s: State, op: Operation) {
   return { host: s.host.trim(), port: s.port, count: s.count, includePmtu: s.includePmtu, family: "both" };
 }
 
+export async function post(s: State, endpoint: string, payload: object) {
+  if (!s.local) throw Error("Offline");
+  const response = await fetch(s.local.apiBase + "/api/" + endpoint, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    mode: "same-origin", redirect: "error", cache: "no-store"
+  });
+  if (!response.ok) throw Error("Request failed");
+  const data = await response.json();
+  if (data.ok !== true) throw Error("Operation failed");
+  return data;
+}
+
 export async function runLocal(s: State, op: Operation) {
   if (!s.local || s.busy) throw Error("Unavailable");
-  const body = JSON.stringify(request(s, op));
+  const body = request(s, op);
   const original = active(s);
   s.busy = op;
   try {
-    const response = await fetch(s.local.apiBase + "/api/" + op, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body
-    });
-    if (!response.ok) throw Error("Request failed");
-    const data = await response.json();
-    if (data.ok !== true || active(s) !== original) throw Error("Stale or failed operation");
+    const data = await post(s, op, body);
+    if (active(s) !== original) throw Error("Stale operation");
     if (op === "inspect") {
       const remote = { ...original.remote, ...snapshot(data.snapshot) };
       s.draft = undefined;

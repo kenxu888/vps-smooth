@@ -82,8 +82,8 @@ export function finding(s: State, f: AuditFinding, matched = true) {
   const t = translate(s.locale);
   const levels = { info: t("提示", "Info"), warning: t("警告", "Warning"), error: t("严重", "Error") };
   return `<article class="finding">
-    <div class="row"><span class="badge ${matched ? f.severity : ""}">${matched ? levels[f.severity] : t("未触发", "Inactive")}</span>
-    <b>${escape(t(f.titleZh, f.title))}</b><small>${f.ruleId}</small></div>
+    <div class="row"><span class="badge ${matched ? escape(f.severity) : ""}">${matched ? levels[f.severity] : t("未触发", "Inactive")}</span>
+    <b>${escape(t(f.titleZh, f.title))}</b><small>${escape(f.ruleId)}</small></div>
     <p>${escape(t(f.messageZh, f.message))} ${f.evidence ? `<code>${escape(f.evidence)}</code>` : ""}</p>
     <p class="fix">${icon("spark")}${escape(t(f.recommendationZh, f.recommendation))}</p></article>`;
 }

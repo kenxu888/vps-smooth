@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PRESET_SCENARIOS, RULE_CATALOG, VPS_PROFILES, analyzeLinkAndPlan, createSimulatedProbe,
-  formatPlanJson, type ClientOs
+  formatPlanJson, ROUTER_PROFILES, ROUTER_PRESETS, type ClientOs, type TuningMode
 } from "@vps-smooth/core";
 import { generateOptimizationBundle, validateGeneratedBundle } from "@vps-smooth/generator";
 import { findingResults } from "../src/audit.js";
 import { artifact, highlight } from "../src/config.js";
 import { modeText, render } from "../src/render.js";
+import { fileTabs, simulateTuning, tuningPlan } from "../src/plans.js";
+import { runTuning } from "../src/tuning.js";
 import { parseBootstrap, readReports } from "../src/reports.js";
 import {
   active, chooseRank, comparison, createState, currentPlan, difference, files, loadReports,
@@ -17,15 +19,16 @@ const sample = createSimulatedProbe({ host: "node.example.invalid", port: 2222, 
 const local = { mode: "local", apiBase: "", defaultOs: "windows", preloadedReports: [sample] } as const;
 const bootstrap = () => parseBootstrap(JSON.stringify(local))!;
 const api = (result: object) => vi.fn().mockResolvedValue(Response.json({ ok: true, ...result }));
+beforeEach(() => vi.stubGlobal("navigator", { language: "zh-CN" }));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("workbench rendering", () => {
-  it("starts in Chinese, in light offline mode with a demo clearly identified", () => {
+  it("starts in Chinese on zh-CN, in light offline mode with a demo clearly identified", () => {
     const s = createState();
     expect(s.theme).toBe("light");
     expect(s.locale).toBe("zh");
     const html = render(s);
-    for (const text of ["本地离线模式", "链路体检", "SSH 丝滑配置", "服务端优化", "多节点横评",
+    for (const text of ["v1.0.0", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
       "调优对比", "预设模拟", "导入 probe.json", "优选协议栈", "P50 / P95 延迟", "抖动 / 丢包",
       "有效 MTU / BDP", "延迟", "稳定性", "MTU", "OCI 适配", "SSH", "安全", "SSH Banner", "PMTU"]) {
       expect(html.includes(text), text).toBe(true);
@@ -54,7 +57,7 @@ describe("workbench rendering", () => {
           if (locale === "en") {
             expect(html).toContain(theme === "light" ? "Dark Sapphire" : "Light Pearlescent");
             expect(html).toContain(runtime ? "Live Probe Ready" : "Offline Mode");
-            for (const label of ["Link Audit", "SSH Client", "Server Tuning", "Multi-Node", "Before & After"]) {
+            for (const label of ["Link Audit", "SSH Client", "Server & Router", "Multi-Node", "Before & After"]) {
               expect(html.includes(label), label).toBe(true);
             }
           }
@@ -107,7 +110,7 @@ describe("workbench rendering", () => {
     s.severity = "warning";
     expect(findingResults(s)).not.toContain("VS-SSH-002");
     s.severity = "catalog";
-    expect(findingResults(s).match(/class="finding"/g)).toHaveLength(18);
+    expect(findingResults(s).match(/class="finding"/g)).toHaveLength(RULE_CATALOG.length);
     for (const rule of RULE_CATALOG) expect(findingResults(s).includes(rule.ruleId)).toBe(true);
   });
 });
@@ -244,7 +247,7 @@ describe("CLI bootstrap and POST contracts", () => {
     expect(s.host).toBe(sample.host);
     expect(modeText(s)).toBe("本地实测引擎已连接");
     expect(render(s)).toContain("本地实测已连接");
-    expect(render(s)).toContain("开始实测");
+    expect(render(s)).toContain("一键实测");
     expect(render(s)).not.toContain("链路模拟器");
     const plain = createState(parseBootstrap(JSON.stringify({ ...local, preloadedReports: [] })));
     expect([plain.port, plain.count]).toEqual([22, 8]);
@@ -287,5 +290,174 @@ describe("CLI bootstrap and POST contracts", () => {
     await expect(runLocal(s, "probe-many")).rejects.toThrow();
     expect(s.busy).toBeUndefined();
     expect(s.reports).toHaveLength(2);
+  });
+});
+
+const modes: TuningMode[] = ["vps-only", "router-only", "dual-sync"];
+function connected(mode: TuningMode) {
+  const s = createState(bootstrap());
+  s.mode = mode;
+  s.router.host = "gateway.example.invalid";
+  return s;
+}
+
+describe("mode-aware workbench", () => {
+  it.each([
+    [["en-GB", "zh-Hant"], "en-US", "zh"],
+    [["en-US"], "ZH-cn", "zh"],
+    [[], "en-US", "en"],
+    [["ja-JP"], "de-DE", "en"]
+  ] as const)("checks browser hints %j and %s", (languages, language, expected) => {
+    vi.stubGlobal("navigator", { languages, language });
+    expect(createState().locale).toBe(expected);
+    for (const defaultLocale of ["en", "zh"]) {
+      const data = parseBootstrap(JSON.stringify({ ...local, defaultLocale }));
+      expect(createState(data).locale).toBe(defaultLocale);
+    }
+  });
+
+  it.each(modes)("renders active profiles, validated files and alignment for %s", mode => {
+    const s = createState();
+    s.view = "server";
+    s.mode = mode;
+    for (const profile of ROUTER_PROFILES) {
+      s.routerProfile = profile.id;
+      const html = render(s);
+      expect(html.match(/data-mode=/g)).toHaveLength(3);
+      expect(html.match(/data-profile=/g) ?? []).toHaveLength(mode === "router-only" ? 0 : 6);
+      expect(html.match(/data-router-profile=/g) ?? []).toHaveLength(mode === "vps-only" ? 0 : 3);
+      expect(html.includes("双端协同对齐")).toBe(mode === "dual-sync");
+      expect(html).toContain("演练一键优调对比");
+      expect(html).toContain("防锁死校验通过");
+      expect(html).not.toContain("data-device=");
+      if (mode !== "vps-only") {
+        expect(html).toContain(`data-router-profile="${profile.id}" aria-pressed="true"`);
+        for (const label of ["OpenWrt ARM 旁路由 N1", "OpenWrt x86 软路由", "Linux 网关"]) expect(html).toContain(label);
+        expect(tuningPlan(s).router!.profile.id).toBe(profile.id);
+        expect(tuningPlan(s).router!.uciChanges.length > 0).toBe(profile.osFamily === "openwrt");
+      }
+      if (mode === "dual-sync") {
+        for (const label of ["MTU / MSS", "BBR / AQM", "KeepAlive", "dual-audit-plan.md"]) expect(html).toContain(label);
+      }
+      for (const [tab, name] of Object.entries(fileTabs(mode))) {
+        s.tab = tab as typeof s.tab;
+        const file = artifact(s);
+        expect(file.name).toBe(name);
+        expect(file.content.trim().length).toBeGreaterThan(30);
+        expect(file.safety?.passed).toBe(true);
+        expect(render(s)).toContain(`data-tab="${tab}" aria-pressed="true"`);
+        if (name.startsWith("router-")) expect(file.content).toContain("/etc/vps-smooth-backup");
+      }
+    }
+  });
+
+  it.each(modes)("shares live connection actions across both views for %s", mode => {
+    const s = connected(mode);
+    s.authMode = s.router.authMode = "password";
+    for (const view of ["probe", "server"] as const) {
+      s.view = view;
+      const html = render(s);
+      for (const label of ["一键实测", "一键写入本机 ~/.ssh/config", "撤销写入", "预览并一键优调", "一键远程回滚",
+        'data-auth="agent"', 'data-auth="key"', 'data-auth="password"', "本页内存", 'autocomplete="new-password"']) {
+        expect(html).toContain(label);
+      }
+      expect(html.match(/type="password"/g)).toHaveLength(mode === "dual-sync" ? 2 : 1);
+      expect(html).not.toMatch(/<input[^>]*type="password"[^>]*value=|localStorage|sessionStorage/);
+    }
+    s.authMode = s.router.authMode = "key";
+    expect(render(s)).toContain('name="keyPath"');
+  });
+
+  it.each(modes)("calculates the offline report for %s without network or changes to presets", mode => {
+    vi.stubGlobal("fetch", vi.fn());
+    const s = createState();
+    s.mode = mode;
+    const original = structuredClone(ROUTER_PRESETS);
+    simulateTuning(s);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(s.result!.mode).toBe(mode);
+    expect(s.result!.scoreDelta).toBeGreaterThan(0);
+    expect(s.result!.resolvedFindings.length).toBeGreaterThan(0);
+    const html = render(s);
+    expect(html).toContain('role="dialog" aria-modal="true"');
+    expect(html).toContain(`+${s.result!.scoreDelta} 分`);
+    expect(html.includes("/var/backups/vps-smooth/")).toBe(mode !== "router-only");
+    expect(html.includes("/etc/vps-smooth-backup/")).toBe(mode !== "vps-only");
+    expect(html).not.toMatch(/\sstyle=|<script/);
+    expect(ROUTER_PRESETS).toEqual(original);
+  });
+});
+
+describe("local tuning contracts", () => {
+  it("undoes only the successful write after a partial dual failure", async () => {
+    const s = connected("dual-sync");
+    const mock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: false }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", mock);
+    await expect(runTuning(s, "apply-ssh-config", {})).rejects.toThrow();
+    expect(s.writtenAliases).toEqual({ vps: sample.host });
+    await runTuning(s, "remove-ssh-config", {});
+    expect(mock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(mock.mock.calls[2]![1].body)).toEqual({ alias: sample.host });
+    expect(s.writtenAliases).toEqual({});
+  });
+
+  it("sends only the expected fields for probe, router inspection, SSH writes and undo", async () => {
+    const s = connected("dual-sync");
+    s.router.authMode = "key";
+    s.router.keyPath = "selected-file";
+    const mock = vi.fn(async (url: string, _options: { body: string }) => Response.json({
+      ok: true, ...(url.endsWith("/probe") ? { report: sample } : { snapshot: ROUTER_PRESETS[0]!.snapshot })
+    }));
+    vi.stubGlobal("fetch", mock);
+    await runTuning(s, "measure", {});
+    await runTuning(s, "apply-ssh-config", {});
+    s.alias = "another-alias";
+    await runTuning(s, "remove-ssh-config", {});
+    expect(s.writtenAliases).toEqual({});
+    expect(mock.mock.calls.map(call => call[0])).toEqual([
+      "/api/probe", "/api/inspect-router", "/api/apply-ssh-config", "/api/apply-ssh-config",
+      "/api/remove-ssh-config", "/api/remove-ssh-config"
+    ]);
+    const bodies = mock.mock.calls.map(call => JSON.parse(call[1].body));
+    expect(bodies[1]).toEqual(s.router);
+    expect(s.snapshot).toEqual(ROUTER_PRESETS[0]!.snapshot);
+    for (const i of [2, 3]) {
+      expect(Object.keys(bodies[i]).sort()).toEqual(["alias", "blockContent"]);
+      expect(bodies[i].blockContent).toContain("HostName " + (i === 2 ? sample.host : s.router.host));
+      expect(bodies[i + 2]).toEqual({ alias: bodies[i].alias });
+    }
+  });
+
+  it("rejects unsafe previews, missing credentials, unconfirmed execution and offline requests", async () => {
+    const s = connected("router-only");
+    const mock = api({ routerBundle: { safety: { passed: false }, routerApplyScript: "blocked" } });
+    vi.stubGlobal("fetch", mock);
+    await expect(runTuning(createState(), "measure", {})).rejects.toThrow();
+    await expect(runTuning(s, "confirm", {})).rejects.toThrow();
+    s.router.authMode = "password";
+    await expect(runTuning(s, "preview", {})).rejects.toThrow();
+    expect(mock).not.toHaveBeenCalled();
+    s.router.authMode = "agent";
+    await expect(runTuning(s, "preview", {})).rejects.toThrow();
+    expect(s.preview).toBeUndefined();
+    expect(s.busy).toBeUndefined();
+  });
+
+  it("re-probes if the CLI omits the router comparison and after plan", async () => {
+    const s = connected("router-only");
+    const beforeRouter = tuningPlan({ ...s, snapshot: ROUTER_PRESETS[0]!.snapshot }).router;
+    const mock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: true, dryRun: true, routerBundle: { routerApplyScript: "preview", safety: { passed: true } } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, beforeRouter }))
+      .mockResolvedValueOnce(Response.json({ ok: true, snapshot: ROUTER_PRESETS[1]!.snapshot }));
+    vi.stubGlobal("fetch", mock);
+    await runTuning(s, "preview", {});
+    await runTuning(s, "confirm", {});
+    expect(mock.mock.calls[2]![0]).toBe("/api/inspect-router");
+    expect(s.result?.scoreDelta).toBeGreaterThan(0);
+    expect(s.showResult).toBe(true);
   });
 });
