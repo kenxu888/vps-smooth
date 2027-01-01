@@ -157,10 +157,13 @@ function mount(root: HTMLElement) {
     }
     const picking = action === "pick-key-vps" || action === "pick-key-router";
     const device = action === "connect-vps" ? "vps" : action === "connect-router" ? "router" : undefined;
+    const resetDevice = action === "reset-host-key-vps" ? "vps" : action === "reset-host-key-router" ? "router" : undefined;
+    const target = device ?? resetDevice;
+    if (resetDevice && s.connStatus[resetDevice].errorCode !== "host-key-changed") return;
     if (device && s.connStatus[device].state === "connecting") return;
     if (!device && connecting(s)) return notify("请等待设备登录完成。", "Wait for the device login to finish.");
     const invalid = !picking && root.querySelector<HTMLInputElement>(
-      device ? `[data-device="${device}"] input:invalid` : "input:invalid"
+      target ? `[data-device="${target}"] input:invalid` : "input:invalid"
     );
     if (invalid) return invalid.reportValidity();
     if (action === "preview") opener = '[data-action="preview"]';
@@ -168,6 +171,14 @@ function mount(root: HTMLElement) {
       const task = runTuning(s, action, passwords);
       draw();
       await task;
+      if (resetDevice) {
+        if (s.connStatus[resetDevice].state === "connected") {
+          notify("旧指纹已清理，连接成功", "Host key updated and connected");
+        } else if (s.connStatus[resetDevice].state === "error") {
+          notify("旧指纹已清理，重连失败，请查看设备提示。", "Host key cleared. Reconnection failed. See the device card.");
+        }
+        return;
+      }
       if (action === "rollback") clearPasswords();
       const messages: Partial<Record<TuningAction, string>> = {
         measure: t("实测完成", "Probe complete"),
@@ -178,14 +189,18 @@ function mount(root: HTMLElement) {
       const message = messages[action];
       if (message) notify(message);
     } catch {
-      if (picking) {
+      if (resetDevice) {
+        notify("旧指纹清理失败，请检查本机 CLI 版本及 known_hosts 文件权限。",
+          "Could not reset the host key. Check the local CLI version and known_hosts permissions.");
+      } else if (picking) {
         notify("无法打开文件选择器，请手动填写本机私钥完整路径。", "File picker unavailable. Enter the full local key path.");
       } else if (action === "confirm" || action === "rollback") {
         notify("未能确认操作结果，请检查远端状态并重新实测。", "Could not verify completion. Check the devices and probe again.");
       } else notify("操作未完成，请检查连接、端口和本机 CLI 版本。", "Operation incomplete. Check connection details, ports and the local CLI version.");
     } finally {
       if (!device || (s.connStatus[device].state !== "idle" && s.connStatus[device].state !== "connecting")) {
-        draw(action === "confirm" ? opener : `[data-action="${action}"]`, device);
+        const focus = resetDevice && s.connStatus[resetDevice].errorCode !== "host-key-changed" ? `connect-${resetDevice}` : action;
+        draw(action === "confirm" ? opener : `[data-action="${focus}"]`, device);
       }
     }
   }
@@ -233,6 +248,7 @@ function mount(root: HTMLElement) {
       }
       case "restore": s.draft = undefined; break;
       case "connect-vps": case "connect-router": case "pick-key-vps": case "pick-key-router":
+      case "reset-host-key-vps": case "reset-host-key-router":
       case "measure": case "preview": case "confirm": case "rollback":
       case "apply-ssh-config": case "remove-ssh-config": return tune(action);
       case "simulate":
@@ -315,7 +331,7 @@ function mount(root: HTMLElement) {
     const card = root.querySelector<HTMLElement>(`[data-device="${device}"]`);
     const actions = card?.querySelector(".connectionActions");
     if (actions) actions.innerHTML = connectionActions(s, device, translate(s.locale));
-    card?.querySelector(".deviceSpecs, .loginError")?.remove();
+    card?.querySelector(".deviceSpecs, .connError")?.remove();
     if (device === "router") {
       const audit = root.querySelector("[data-router-audit]");
       if (audit) audit.outerHTML = routerAudit(s, translate(s.locale));

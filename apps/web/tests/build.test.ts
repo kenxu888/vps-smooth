@@ -43,6 +43,8 @@ describe("static distribution", () => {
     expect(css).toContain('[data-theme="dark"]');
     expect(css).toContain("backdrop-filter: blur");
     expect(css).toContain("@media (max-width: 620px)");
+    expect(css).toMatch(/\.connError\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/);
+    expect(css).toMatch(/\.connError \.btn\s*\{[^}]*max-width:\s*100%/);
   });
 
   it.each([false, true])("mounts the bundled app and toggles theme and language (local=%s)", async local => {
@@ -88,7 +90,7 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
       if (selector === "#sheet-title" || selector === '[data-action="help"]') return { focus: () => focus(selector) };
       for (const device of ["vps", "router"] as const) {
         if (selector === `[data-device="${device}"]`) return {
-          querySelector: (part: string) => [".connectionActions", ".deviceSpecs, .loginError"].includes(part) ? updates[device] : null
+          querySelector: (part: string) => [".connectionActions", ".deviceSpecs, .connError"].includes(part) ? updates[device] : null
         };
       }
       return null;
@@ -121,7 +123,8 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
     if (path.includes("rollback")) return Response.json({ ok: true });
     return Response.json({ ok: true, ...reply, ...(body.dryRun ? { dryRun: true } : { comparison }) });
   });
-  const elements: Record<string, unknown> = { app, mode: {}, notice: {} };
+  const notice = { textContent: "" };
+  const elements: Record<string, unknown> = { app, mode: {}, notice };
   if (local) elements["vps-smooth-bootstrap"] = {
     textContent: JSON.stringify({ mode: "local", apiBase: "", defaultLocale: "zh", defaultOs: "linux", preloadedReports: [pair[0]] })
   };
@@ -144,7 +147,7 @@ function mountBundle(local: boolean, mode: TuningMode, language = "en-US") {
   const click = (dataset: Record<string, string>, device?: string) =>
     handlers.click!({ target: { closest: () => ({ dataset, closest: () => ({ dataset: { device } }) }) } });
   return {
-    app, fetch, click, documentElement, writeText, showModal, comparison, dualBundle, focus, link, createObjectURL, updates,
+    app, fetch, click, documentElement, writeText, showModal, comparison, dualBundle, focus, link, createObjectURL, updates, notice,
     action: (action: string) => click({ action }),
     input: (device: string, name: string, value: string, type = "text", event = "input") => {
       const target = new Input(name, value, type, device);
@@ -160,6 +163,82 @@ describe("bundled device connections", () => {
   function card(html: string, device: string) {
     return html.split(`data-device="${device}"`)[1]!.split("</article>")[0]!;
   }
+
+  it.each([
+    ["router", "zh", "/api/inspect-router"], ["vps", "zh", "/api/inspect"],
+    ["router", "en", "/api/inspect-router"], ["vps", "en", "/api/inspect"]
+  ])("clears only the %s host key and reconnects in one click (%s)", async (device, locale, inspect) => {
+    const { app, fetch, click, input, action, notice } = mountBundle(true, "dual-sync");
+    await click({ mode: "dual-sync" });
+    const zh = locale === "zh";
+    if (!zh) {
+      await action("locale");
+      await action("theme");
+    }
+    const host = device + ".example.invalid";
+    const port = device === "vps" ? 2022 : 2222;
+    input(device, "host", ` ${host} `);
+    input(device, "port", String(port), "number");
+    await click({ auth: "password" }, device);
+    const ephemeral = crypto.randomUUID();
+    input(device, "password", ephemeral, "password");
+    fetch.mockResolvedValueOnce(Response.json({ ok: false, errorCode: "host-key-changed", error: ephemeral }, { status: 409 }));
+    await action("connect-" + device);
+    const failed = card(app.innerHTML, device);
+    const other = device === "router" ? "vps" : "router";
+    const untouched = card(app.innerHTML, other);
+    const retry = "reset-host-key-" + device;
+    expect(failed).toContain('class="connError error"');
+    expect(failed).toContain(`data-action="${retry}"`);
+    expect(failed).toContain(zh ? "清除旧指纹并重连" : "Reset host key & retry");
+    expect(untouched).not.toContain("reset-host-key-");
+    expect(app.innerHTML.includes(ephemeral)).toBe(false);
+    expect(app.innerHTML).not.toMatch(/\sstyle\s*=|<style\b|<script\b|\son\w+=/i);
+
+    fetch.mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true, snapshot: { cpuModel: "Intel N100", ramMb: 4096 } }));
+    const pending = action(retry);
+    expect(app.innerHTML).toContain('aria-busy="true"');
+    await action(retry);
+    await pending;
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      [inspect, "POST"], ["/api/reset-host-key", "POST"], [inspect, "POST"]
+    ]);
+    expect(JSON.parse(String(fetch.mock.calls[1]![1].body))).toEqual({ host, port });
+    expect(fetch.mock.calls[2]![1].body === fetch.mock.calls[0]![1].body).toBe(true);
+    expect(JSON.parse(String(fetch.mock.calls[2]![1].body)).password === ephemeral).toBe(true);
+    const connected = card(app.innerHTML, device);
+    expect(connected).toContain("connBadge good");
+    expect(connected).toContain(zh ? "已连接" : "Connected");
+    expect(connected).not.toContain("connError");
+    expect(connected).toContain('class="deviceSpecs"');
+    expect(connected.match(/class="specTile"/g)).toHaveLength(6);
+    expect(connected).toContain("Intel N100");
+    expect(card(app.innerHTML, other)).toBe(untouched);
+    expect(notice.textContent).toBe(zh ? "旧指纹已清理，连接成功" : "Host key updated and connected");
+    expect(app.innerHTML.includes(ephemeral)).toBe(false);
+    expect(app.innerHTML).not.toMatch(/\sstyle\s*=|<style\b|<script\b|\son\w+=/i);
+  });
+
+  it("keeps the reset action on reset failure and shows the new diagnosis if the retry fails", async () => {
+    const { app, fetch, action, notice } = mountBundle(true, "vps-only");
+    fetch.mockResolvedValueOnce(Response.json({ ok: false, errorCode: "host-key-changed" }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: false, errorCode: "auth-failed" }));
+    await action("connect-vps");
+    await action("reset-host-key-vps");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(notice.textContent).toContain("旧指纹清理失败");
+    expect(card(app.innerHTML, "vps")).toContain('data-action="reset-host-key-vps"');
+    await action("reset-host-key-vps");
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(notice.textContent).toContain("旧指纹已清理，重连失败");
+    const failed = card(app.innerHTML, "vps");
+    expect(failed).toContain("SSH 身份验证被拒绝");
+    expect(failed).not.toMatch(/reset-host-key-|deviceSpecs/);
+    expect(app.innerHTML).not.toContain('aria-busy="true"');
+  });
 
   it("allows overlapping logins on different cards and discards a response after editing its target", async () => {
     const { app, click, input, action, fetch } = mountBundle(true, "dual-sync");
@@ -432,7 +511,7 @@ describe("bundled one-click workflow", () => {
     ], { autoRolledBack: true, rollbackSucceeded: true });
     const failed = { ...comparison, deliveryStatus: "rolled-back-on-check-failure" as const, connectivity };
     fetch.mockResolvedValueOnce(Response.json({
-      ok: false, comparison: failed, exec: { ok: false, exitCode: 1 }
+      ok: false, errorCode: "timeout", comparison: failed, exec: { ok: false, exitCode: 1 }
     }, { status: mode === "dual-sync" ? 409 : 200 }));
     await action("confirm");
     expect(showModal).toHaveBeenCalledTimes(2);

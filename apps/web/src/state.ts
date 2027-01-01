@@ -16,10 +16,15 @@ export const dualFile = { dualAuditPlanMarkdown: "dual-audit-plan.md" };
 export type Tab = keyof typeof files | keyof typeof routerFiles | keyof typeof dualFile;
 export type Device = "vps" | "router";
 export type ConnState = "idle" | "connecting" | "connected" | "error";
-type ConnectionStatus = { state: ConnState; error?: string; target?: string };
+const sshErrorCodes = [
+  "host-key-changed", "auth-failed", "connection-refused", "timeout",
+  "host-unreachable", "key-permissions", "ssh-not-found", "unknown"
+] as const;
+export type SshErrorCode = typeof sshErrorCodes[number];
+type ConnectionStatus = { state: ConnState; error?: string; errorCode?: SshErrorCode; target?: string };
 export type AuthMode = "agent" | "key" | "password";
 export type TuningAction = "measure" | "apply-ssh-config" | "remove-ssh-config" | "preview" | "confirm" | "rollback"
-  | `connect-${Device}` | `pick-key-${Device}`;
+  | `connect-${Device}` | `pick-key-${Device}` | `reset-host-key-${Device}`;
 export type ComparisonResult = TuningComparisonReport & { executionFailed?: boolean };
 export interface Preview {
   scripts: { name: string; content: string; target: string; settings: string[] }[];
@@ -236,6 +241,13 @@ export function request(s: State, op: Operation) {
   return { host: s.host.trim(), port: s.port, count: s.count, includePmtu: s.includePmtu, family: "both" };
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly errorCode?: SshErrorCode) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export async function post(s: State, endpoint: string, payload: object, options?: { acceptComparison: boolean }) {
   if (!s.local) throw Error("Offline");
   const response = await fetch(s.local.apiBase + "/api/" + endpoint, {
@@ -246,8 +258,12 @@ export async function post(s: State, endpoint: string, payload: object, options?
   // A failed verification can carry the complete report, even on a non-2xx response.
   if (options?.acceptComparison && data?.comparison && typeof data.comparison === "object" &&
       !Array.isArray(data.comparison)) return { ...data, ok: response.ok && data.ok === true };
-  if (!response.ok) throw Error("Request failed");
-  if (data?.ok !== true) throw Error("Operation failed");
+  if (!response.ok || data?.ok !== true) {
+    if (sshErrorCodes.includes(data?.errorCode)) {
+      throw new ApiError(typeof data.error === "string" ? data.error : "Operation failed", data.errorCode);
+    }
+    throw Error(response.ok ? "Operation failed" : "Request failed");
+  }
   return data;
 }
 
