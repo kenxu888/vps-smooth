@@ -3,6 +3,7 @@ export type {
   HostProbeReport, PmtuProbe, RemoteSystemSnapshot, RouterSystemSnapshot, SshBannerProbe, StackStats, TcpProbeSample
 } from "@vps-smooth/core";
 export type { CommandResult, CommandRunner } from "./command.js";
+export { normalizeLocalKeyPath, pickLocalKeyFile, type PickKeyFileOptions, type PickKeyFileResult } from "./key-picker.js";
 export {
   parseTargetSpec, validateHost, validatePort, validateCount, validateTimeoutMs, validateIntervalMs,
   type TargetSpec
