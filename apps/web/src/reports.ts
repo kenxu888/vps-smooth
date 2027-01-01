@@ -35,14 +35,28 @@ function pick<K extends string, V>(source: Data, read: (v: unknown) => V, ...key
   return result;
 }
 
+function deviceSnapshot(data: Data) {
+  return {
+    ...pick(data, string, "distro", "hostname", "arch", "kernel", "cpuModel", "loadAvg", "netIface",
+      "nicDriver", "gatewayIp", "congestionControl", "defaultQdisc"),
+    ...pick(data, number, "cpuCores", "uptimeSec", "ramMb", "ramUsedMb", "swapMb", "swapUsedMb",
+      "diskUsedPct", "linkSpeedMbps"),
+    ...pick(data, v => choice(v, "full", "half", "unknown"), "linkDuplex"),
+    ...pick(data, v => choice(v, "up", "down", "unknown"), "linkState"),
+    ...pick(data, v => choice(v, "openssh", "dropbear", "unknown"), "sshDaemon")
+  };
+}
+
 export function snapshot(input: unknown): RemoteSystemSnapshot {
   const data = record(input);
   const available = data.availableCongestion;
   if (available !== undefined && !Array.isArray(available)) throw Error("Invalid algorithms");
   return {
-    ...pick(data, string, "arch", "kernel", "congestionControl", "defaultQdisc", "rootLoginPolicy"),
-    ...pick(data, number, "kernelMajor", "kernelMinor", "ramMb", "swapMb", "diskTotalGb",
-      "diskUsedPct", "mtuProbing", "sshPort", "journalUsedMb"),
+    ...deviceSnapshot(data),
+    ...pick(data, string, "rootLoginPolicy", "ipv4Addr", "ipv6Addr"),
+    ...pick(data, number, "kernelMajor", "kernelMinor", "diskTotalGb", "diskUsedGb", "diskAvailGb",
+      "netMtu", "mtuProbing", "sshPort", "journalUsedMb"),
+    ...pick(data, v => choice(v, "nftables", "iptables", "ufw", "firewalld", "none"), "firewallBackend"),
     ...pick(data, boolean, "hasIptablesReject", "passwordAuthEnabled", "isOci"),
     ...(available && { availableCongestion: available.map(string) })
   };
@@ -56,10 +70,12 @@ export function routerSnapshot(input: unknown): RouterSystemSnapshot {
   };
   return {
     osFamily: data.osFamily === undefined ? undefined : choice(data.osFamily, "openwrt", "linux"),
-    sshDaemon: data.sshDaemon === undefined ? undefined : choice(data.sshDaemon, "dropbear", "openssh", "unknown"),
-    ...pick(data, string, "distro", "arch", "kernel", "congestionControl", "defaultQdisc", "lanIface"),
-    ...pick(data, number, "ramMb", "cpuCores", "rpFilter", "acceptRedirects", "conntrackMax", "conntrackCount",
-      "conntrackTcpEstablished", "flowOffloading", "wanMtu"),
+    ...deviceSnapshot(data),
+    ...pick(data, string, "lanIface", "lanIp", "wanIp"),
+    ...pick(data, number, "rpFilter", "acceptRedirects", "conntrackMax", "conntrackCount",
+      "conntrackTcpEstablished", "flowOffloading", "wanMtu", "diskTotalMb", "diskUsedMb",
+      "diskAvailMb", "overlayAvailMb"),
+    ...pick(data, v => choice(v, "fw4-nftables", "fw3-iptables", "nftables", "iptables", "none"), "firewallBackend"),
     ...pick(data, boolean, "isSideRouter", "mtuFixEnabled", "packetSteering"),
     ...pick(data, list, "availableCongestion", "availableQdiscs")
   };

@@ -8,12 +8,12 @@ import { findingResults } from "../src/audit.js";
 import { artifact, highlight } from "../src/config.js";
 import { modeText, render } from "../src/render.js";
 import { fileTabs, simulateTuning, tuningPlan } from "../src/plans.js";
-import { runTuning } from "../src/tuning.js";
+import { connectDevice, pickKeyFile, runTuning } from "../src/tuning.js";
 import { escape } from "../src/ui.js";
-import { parseBootstrap, readReports } from "../src/reports.js";
+import { parseBootstrap, readReports, routerSnapshot, snapshot } from "../src/reports.js";
 import {
   active, chooseRank, comparison, createState, currentPlan, difference, files, loadReports,
-  runLocal, selectNode, selectPreset, setProfile, simulate, views
+  resetConnection, runLocal, selectNode, selectPreset, setProfile, simulate, stripSurroundingQuotes, views
 } from "../src/state.js";
 
 const sample = createSimulatedProbe({ host: "node.example.invalid", port: 2222, rttMs: 54, sampleCount: 8 });
@@ -302,6 +302,186 @@ function connected(mode: TuningMode) {
   return s;
 }
 
+describe("device login and telemetry", () => {
+  const common = {
+    hostname: "edge-1", kernel: "6.8.0", cpuModel: "Ampere Altra", cpuCores: 4,
+    loadAvg: "0.12 0.08 0.05", uptimeSec: 93780, ramMb: 24576, ramUsedMb: 1434,
+    swapMb: 2048, swapUsedMb: 0, diskUsedPct: 25, netIface: "ens3", nicDriver: "virtio_net",
+    linkSpeedMbps: 1000, linkDuplex: "full", linkState: "up", gatewayIp: "192.0.2.1",
+    congestionControl: "bbr", defaultQdisc: "fq"
+  };
+  const vps = {
+    ...common, distro: "Ubuntu 24.04", arch: "aarch64", isOci: true, sshDaemon: "openssh",
+    diskTotalGb: 80, diskUsedGb: 20, diskAvailGb: 58, netMtu: 9000, ipv4Addr: "192.0.2.4",
+    ipv6Addr: "2001:db8::4", firewallBackend: "ufw"
+  };
+  const router = {
+    ...common, osFamily: "openwrt", distro: "OpenWrt 24.10", arch: "x86_64", sshDaemon: "dropbear",
+    diskTotalMb: 512, diskUsedMb: 128, diskAvailMb: 384, overlayAvailMb: 310, linkSpeedMbps: 2500,
+    netIface: "br-lan", wanMtu: 1492, lanIp: "192.168.1.1", wanIp: "198.51.100.5",
+    firewallBackend: "fw4-nftables", conntrackCount: 203, conntrackMax: 65536,
+    rpFilter: 0, mtuFixEnabled: true, conntrackTcpEstablished: 7440, flowOffloading: 0
+  };
+
+  it("whitelists both types of snapshot and rejects malformed values", () => {
+    expect(snapshot({ ...vps, lanIp: "ignored", extra: true })).toEqual(vps);
+    expect(routerSnapshot({ ...router, ipv6Addr: "ignored", extra: true })).toEqual(router);
+    for (const parse of [snapshot, routerSnapshot]) {
+      for (const bad of [{ cpuModel: 42 }, { uptimeSec: -1 }, { ramUsedMb: NaN }, { linkSpeedMbps: Infinity },
+        { linkState: "ready" }, { linkDuplex: "auto" }, { sshDaemon: "other" }, { firewallBackend: "other" }]) {
+        expect(() => parse(bad)).toThrow();
+      }
+    }
+    expect(() => snapshot({ firewallBackend: "fw4-nftables" })).toThrow();
+    expect(() => routerSnapshot({ firewallBackend: "ufw" })).toThrow();
+    expect(() => routerSnapshot({ overlayAvailMb: "128" })).toThrow();
+    expect(() => snapshot({ netMtu: "1500" })).toThrow();
+  });
+
+  it.each<ClientOs>(["windows", "macos", "linux"])("shows local key guidance only in key mode on %s", os => {
+    const s = connected("dual-sync");
+    s.os = os;
+    const initial = render(s);
+    expect(initial.match(/未连接/g)).toHaveLength(2);
+    expect(initial.match(/连接登录/g)).toHaveLength(2);
+    for (const device of ["vps", "router"]) expect(initial).toContain(`data-action="connect-${device}"`);
+    expect(initial).not.toMatch(/pick-key-|keyHint|deviceSpecs/);
+    s.authMode = s.router.authMode = "key";
+    const zh = render(s);
+    expect(zh.match(/data-action="pick-key-(?:vps|router)"/g)).toHaveLength(2);
+    expect(zh).toContain("浏览…");
+    expect(zh).toContain("绝不上传内容");
+    expect(zh).toContain("自动去除引号");
+    expect(zh).toContain(os === "windows" ? "例如 C:\\Users\\你的名字\\Downloads\\oci.key" : "例如 ~/.ssh/oci.key");
+    s.locale = "en";
+    const en = render(s);
+    expect(en).toContain(os === "windows" ? "e.g. C:\\Users\\you\\Downloads\\oci.key" : "e.g. ~/.ssh/oci.key");
+    expect(en).toContain("Browse…");
+    expect(en).toContain("Quoted Windows paths are cleaned automatically.");
+  });
+
+  it("cleans only matching outer path quotes and preserves the current login on cancellation", async () => {
+    const path = "C:\\Local Files\\oci.key";
+    for (const quote of ["'", '"']) expect(stripSurroundingQuotes(" " + quote + path + quote + " ")).toBe(path);
+    expect(stripSurroundingQuotes(" 'mixed\" ")).toBe("'mixed\"");
+    expect(stripSurroundingQuotes("   ")).toBe("");
+    const s = connected("dual-sync");
+    s.router.authMode = "key";
+    s.router.keyPath = path;
+    s.connStatus.router = { state: "connected" };
+    const fetch = api({ canceled: true, path: "ignored" });
+    vi.stubGlobal("fetch", fetch);
+    expect(await pickKeyFile(s, "router")).toEqual({ picked: false });
+    expect(s.router.keyPath).toBe(path);
+    expect(s.connStatus.router.state).toBe("connected");
+    const picked = "'~/.ssh/router.pem'";
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, path: picked }));
+    expect(await pickKeyFile(s, "router")).toEqual({ picked: true, path: picked });
+    expect(s.router.keyPath).toBe("~/.ssh/router.pem");
+    expect(s.connStatus.router.state).toBe("idle");
+    expect(s.keyPath).toBe("");
+  });
+
+  it("replaces a preset with a real SSH-only report, then retains its snapshot through a TCP probe", async () => {
+    const s = createState({ ...bootstrap(), preloadedReports: [] });
+    const original = active(s);
+    s.host = sample.host;
+    s.port = sample.port;
+    s.authMode = "key";
+    s.keyPath = ' "C:\\Local Files\\oci.key" ';
+    const fetch = api({ snapshot: vps });
+    vi.stubGlobal("fetch", fetch);
+    const pending = connectDevice(s, "vps", {});
+    expect(s.connStatus.vps.state).toBe("connecting");
+    expect(render(s)).toContain("连接中…");
+    await pending;
+    expect(fetch.mock.calls[0]![0]).toBe("/api/inspect");
+    expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
+      host: sample.host, port: sample.port, user: s.user, authMode: "key", keyPath: "C:\\Local Files\\oci.key"
+    });
+    expect(s.connStatus.vps).toEqual({ state: "connected", target: sample.host + ":" + sample.port });
+    expect(s.source).toBe("live");
+    expect(active(s)).toMatchObject({ host: sample.host, port: sample.port, preferredFamily: "none", remote: vps });
+    expect(active(s).ipv4).toBeUndefined();
+    expect(original.remote).not.toEqual(vps);
+    expect(s.profile).toBe("oci-arm-a1-max");
+    const html = render(s);
+    expect(html).toContain("链路待实测");
+    expect(html).not.toContain("链路健康度");
+    for (const text of ["设备硬件与网络参数", "重新连接", "Ubuntu 24.04", "aarch64", "6.8.0", "edge-1",
+      "1 天 2 小时 3 分钟", "OpenSSH", "4 核", "Ampere Altra", "0.12, 0.08, 0.05", "1.4 / 24.0 GiB",
+      "0.0 / 2.0 GiB", "20.0 / 80.0 GiB · 25%", "58.0 GiB", "ens3", "1 Gbps (1000 Mbps) · 全双工",
+      "UP", "9000", "192.0.2.4", "2001:db8::4", "192.0.2.1", "virtio_net", "bbr", "fq", "ufw"]) {
+      expect(html).toContain(text);
+    }
+    expect(html.match(/<progress value="[\d.]+" max="100"/g)).toHaveLength(3);
+    expect(html).not.toMatch(/\sstyle\s*=|<script|<style\b/i);
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, report: sample }));
+    await runTuning(s, "measure", {});
+    expect(active(s).ipv4).toEqual(sample.ipv4);
+    expect(render(s)).toContain("链路健康度");
+    expect(active(s).remote).toBe(s.vpsRemote);
+    expect(s.vpsRemote).toEqual(vps);
+    selectPreset(s, PRESET_SCENARIOS[0]!.id);
+    expect(s.connStatus.vps.state).toBe("idle");
+    expect(s.vpsRemote).toBeUndefined();
+  });
+
+  it("preserves unrelated measurements, escapes text and tolerates sparse cloud snapshots", async () => {
+    const s = connected("vps-only");
+    const report = active(s);
+    s.port++;
+    vi.stubGlobal("fetch", api({ snapshot: { hostname: "<strong>server</strong>", ramMb: 512, swapMb: 0 } }));
+    await connectDevice(s, "vps", {});
+    expect(active(s)).toBe(report);
+    const html = render(s);
+    expect(html).toContain("虚拟网卡（云平台动态分配）");
+    expect(html).toContain("&lt;strong&gt;server&lt;/strong&gt;");
+    expect(html).not.toMatch(/<strong>server|NaN|Infinity|<progress/);
+  });
+
+  it("keeps both devices independent, infers the router profile and shows OpenWrt networking", async () => {
+    const s = connected("dual-sync");
+    const before = active(s);
+    const fetch = api({ snapshot: vps });
+    vi.stubGlobal("fetch", fetch);
+    await connectDevice(s, "vps", {});
+    expect(active(s).ipv4).toBe(before.ipv4);
+    expect(active(s).remote).toBe(s.vpsRemote);
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, snapshot: router }));
+    await connectDevice(s, "router", {});
+    expect(s.routerProfile).toBe("openwrt-x86-main");
+    expect(s.connStatus.router).toEqual({ state: "connected", target: s.router.host + ":22" });
+    expect(s.connStatus.vps.state).toBe("connected");
+    const html = render(s);
+    expect(html.match(/class="specTile"/g)).toHaveLength(12);
+    for (const text of ["OpenWrt 24.10", "Dropbear", "/overlay 可用", "310 MiB", "128 / 512 MiB",
+      "br-lan", "2.5 Gbps (2500 Mbps) · 全双工", "1492", "192.168.1.1", "198.51.100.5", "fw4-nftables",
+      "203 / 65536", "rp_filter", "mtu_fix", "7440 s", "流量分载", "关闭"]) expect(html).toContain(text);
+    s.locale = "en";
+    expect(render(s)).toContain("Flow Offloading");
+    expect(render(s)).toContain("2.5 Gbps (2500 Mbps) · Full duplex");
+  });
+
+  it("drops a pending response when its connection was reset and never stores raw failures", async () => {
+    const s = connected("dual-sync");
+    const fetch = api({ snapshot: vps });
+    vi.stubGlobal("fetch", fetch);
+    const pending = connectDevice(s, "vps", {});
+    resetConnection(s, "vps");
+    await pending;
+    expect(s.vpsRemote).toBeUndefined();
+    expect(s.connStatus.vps.state).toBe("idle");
+    const ephemeral = crypto.randomUUID();
+    s.router.authMode = "password";
+    fetch.mockRejectedValueOnce(Error(ephemeral));
+    await connectDevice(s, "router", { router: ephemeral });
+    expect(s.connStatus.router.state).toBe("error");
+    expect(s.connStatus.router.error).toContain("请检查 IP");
+    expect((JSON.stringify(s) + render(s)).includes(ephemeral)).toBe(false);
+  });
+});
+
 describe("mode-aware workbench", () => {
   it.each(["zh", "en"] as const)("labels both local agent buttons and explains key reuse in %s", locale => {
     const s = connected("dual-sync");
@@ -529,6 +709,7 @@ describe("local tuning contracts", () => {
     const bodies = mock.mock.calls.map(call => JSON.parse(call[1].body));
     expect(bodies[1]).toEqual(s.router);
     expect(s.snapshot).toEqual(ROUTER_PRESETS[0]!.snapshot);
+    expect(s.connStatus.router).toEqual({ state: "connected", target: s.router.host + ":22" });
     for (const i of [2, 3]) {
       expect(Object.keys(bodies[i]).sort()).toEqual(["alias", "blockContent"]);
       expect(bodies[i].blockContent).toContain("HostName " + (i === 2 ? sample.host : s.router.host));

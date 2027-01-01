@@ -9,10 +9,12 @@ import { simulateTuning } from "./plans.js";
 import { runTuning, type Passwords } from "./tuning.js";
 import { parseBootstrap, readReports } from "./reports.js";
 import {
-  chooseRank, createState, currentPlan, loadReports, runLocal, selectNode, selectPreset,
-  setProfile, simulate, type AuthMode, type Device, type Operation, type Tab, type TuningAction, type View
+  chooseRank, connecting, createState, currentPlan, loadReports, runLocal, selectNode, selectPreset,
+  resetConnection, setProfile, simulate, stripSurroundingQuotes,
+  type AuthMode, type Device, type Operation, type Tab, type TuningAction, type View
 } from "./state.js";
 import { deliveryWarning, translate } from "./ui.js";
+import { connectionActions, routerAudit } from "./workbench.js";
 
 export { WEB_VERSION } from "./render.js";
 
@@ -30,10 +32,10 @@ function mount(root: HTMLElement) {
   const s = createState(local);
   const passwords: Passwords = {};
   let opener = "";
-  function clearPasswordFields() {
+  function clearPasswordFields(keep?: HTMLInputElement) {
     for (const device of ["vps", "router"]) {
       const input = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
-      if (input) input.value = input.placeholder = "";
+      if (input && input !== keep) input.value = input.placeholder = "";
     }
   }
   function clearPasswords() {
@@ -50,11 +52,15 @@ function mount(root: HTMLElement) {
     timer = window.setTimeout(() => { notice.textContent = ""; }, 4000);
   }
 
-  function draw(focus?: string) {
+  function draw(focus?: string, completed?: Device) {
     document.documentElement.lang = s.locale;
     document.documentElement.dataset.theme = s.theme;
     document.getElementById("mode")!.textContent = modeText(s);
-    clearPasswordFields();
+    // An asynchronous login may finish while the other card is still being edited.
+    const editing = completed && document.activeElement instanceof HTMLInputElement ? document.activeElement : undefined;
+    const owner = editing?.closest<HTMLElement>("[data-device]")?.dataset.device;
+    const keep = owner && owner !== completed ? editing : undefined;
+    clearPasswordFields(keep);
     root.innerHTML = render(s);
     for (const device of ["vps", "router"] as const) {
       const input = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
@@ -68,6 +74,10 @@ function mount(root: HTMLElement) {
         closeDialog();
       });
       root.querySelector<HTMLElement>("#sheet-title")?.focus();
+    } else if (keep) {
+      const selector = keep.type === "password" ? `[data-password="${owner}"]` : `[data-device="${owner}"] input[name="${keep.name}"]`;
+      root.querySelector(selector)?.replaceWith(keep);
+      keep.focus({ preventScroll: true });
     } else if (focus) root.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
   }
 
@@ -79,6 +89,13 @@ function mount(root: HTMLElement) {
   }
 
   root.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing && !event.repeat && !s.busy && event.target instanceof HTMLInputElement) {
+      const device = event.target.closest<HTMLElement>("[data-device]")?.dataset.device;
+      if (device === "vps" || device === "router") {
+        event.preventDefault();
+        return tune(`connect-${device}`);
+      }
+    }
     if (event.key === "Escape" && (s.preview || s.showResult || s.showHelp)) {
       event.preventDefault();
       closeDialog();
@@ -110,6 +127,7 @@ function mount(root: HTMLElement) {
   }
 
   async function execute(op: Operation) {
+    if (connecting(s)) return notify("请等待设备登录完成。", "Wait for the device login to finish.");
     const invalid = root.querySelector<HTMLInputElement>("input:invalid");
     if (invalid) return invalid.reportValidity();
     if (op === "probe-many") clearPasswords();
@@ -137,7 +155,13 @@ function mount(root: HTMLElement) {
       }
       return;
     }
-    const invalid = root.querySelector<HTMLInputElement>("input:invalid");
+    const picking = action === "pick-key-vps" || action === "pick-key-router";
+    const device = action === "connect-vps" ? "vps" : action === "connect-router" ? "router" : undefined;
+    if (device && s.connStatus[device].state === "connecting") return;
+    if (!device && connecting(s)) return notify("请等待设备登录完成。", "Wait for the device login to finish.");
+    const invalid = !picking && root.querySelector<HTMLInputElement>(
+      device ? `[data-device="${device}"] input:invalid` : "input:invalid"
+    );
     if (invalid) return invalid.reportValidity();
     if (action === "preview") opener = '[data-action="preview"]';
     try {
@@ -145,21 +169,24 @@ function mount(root: HTMLElement) {
       draw();
       await task;
       if (action === "rollback") clearPasswords();
-      if (action !== "preview" && action !== "confirm") {
-        const messages = {
-          measure: t("实测完成", "Probe complete"),
-          "apply-ssh-config": t("已写入本机 ~/.ssh/config", "Updated ~/.ssh/config"),
-          "remove-ssh-config": t("已撤销 SSH 配置写入", "SSH config removed"),
-          rollback: t("已回滚，请重新实测。", "Rolled back. Probe again to refresh.")
-        };
-        notify(messages[action]);
-      }
+      const messages: Partial<Record<TuningAction, string>> = {
+        measure: t("实测完成", "Probe complete"),
+        "apply-ssh-config": t("已写入本机 ~/.ssh/config", "Updated ~/.ssh/config"),
+        "remove-ssh-config": t("已撤销 SSH 配置写入", "SSH config removed"),
+        rollback: t("已回滚，请重新实测。", "Rolled back. Probe again to refresh.")
+      };
+      const message = messages[action];
+      if (message) notify(message);
     } catch {
-      if (action === "confirm" || action === "rollback") {
+      if (picking) {
+        notify("无法打开文件选择器，请手动填写本机私钥完整路径。", "File picker unavailable. Enter the full local key path.");
+      } else if (action === "confirm" || action === "rollback") {
         notify("未能确认操作结果，请检查远端状态并重新实测。", "Could not verify completion. Check the devices and probe again.");
       } else notify("操作未完成，请检查连接、端口和本机 CLI 版本。", "Operation incomplete. Check connection details, ports and the local CLI version.");
     } finally {
-      draw(action === "confirm" ? opener : `[data-action="${action}"]`);
+      if (!device || (s.connStatus[device].state !== "idle" && s.connStatus[device].state !== "connecting")) {
+        draw(action === "confirm" ? opener : `[data-action="${action}"]`, device);
+      }
     }
   }
 
@@ -177,6 +204,7 @@ function mount(root: HTMLElement) {
       const conn = device === "vps" ? s : s.router;
       if (conn.authMode === auth) return;
       delete passwords[device];
+      resetConnection(s, device);
       conn.authMode = auth as AuthMode;
       return draw(`[data-device="${device}"] [data-auth="${auth}"]`);
     }
@@ -204,6 +232,7 @@ function mount(root: HTMLElement) {
         break;
       }
       case "restore": s.draft = undefined; break;
+      case "connect-vps": case "connect-router": case "pick-key-vps": case "pick-key-router":
       case "measure": case "preview": case "confirm": case "rollback":
       case "apply-ssh-config": case "remove-ssh-config": return tune(action);
       case "simulate":
@@ -259,6 +288,40 @@ function mount(root: HTMLElement) {
     if (view || action?.startsWith("choose-")) window.scrollTo(0, 0);
   });
 
+  function editConnection(input: HTMLInputElement, device: Device, commit: boolean) {
+    const { name, value } = input;
+    const conn = device === "vps" ? s : s.router;
+    if (input.type === "password") {
+      passwords[device] = value;
+      input.placeholder = "";
+    } else if (name === "keyPath") {
+      conn.keyPath = stripSurroundingQuotes(value);
+      // Preserve spaces while typing a multi-word path. Clean pasted quotes immediately.
+      if (commit || conn.keyPath !== value.trim()) input.value = conn.keyPath;
+    } else if (name === "host" || name === "user" || name === "port") {
+      delete passwords[device];
+      const password = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
+      if (password) password.value = password.placeholder = "";
+      if (device === "vps") s.draft = undefined;
+      if (name === "port") {
+        if (input.validity.valid) conn.port = Number(value);
+      } else conn[name] = value;
+    } else return;
+
+    const redraw = s.connStatus[device].state !== "idle" || (device === "router" && s.snapshot);
+    resetConnection(s, device);
+    if (!redraw) return;
+    // Updating the whole workbench would discard the caret and clear the password field.
+    const card = root.querySelector<HTMLElement>(`[data-device="${device}"]`);
+    const actions = card?.querySelector(".connectionActions");
+    if (actions) actions.innerHTML = connectionActions(s, device, translate(s.locale));
+    card?.querySelector(".deviceSpecs, .loginError")?.remove();
+    if (device === "router") {
+      const audit = root.querySelector("[data-router-audit]");
+      if (audit) audit.outerHTML = routerAudit(s, translate(s.locale));
+    }
+  }
+
   root.addEventListener("change", event => {
     if (s.busy) return;
     const input = event.target;
@@ -273,6 +336,8 @@ function mount(root: HTMLElement) {
       draw();
     }
     if (!(input instanceof HTMLInputElement)) return;
+    const device = input.closest<HTMLElement>("[data-device]")?.dataset.device as Device | undefined;
+    if (device) editConnection(input, device, true);
     if (input.files?.[0]) {
       void importFile(input.files[0], input.name);
       input.value = "";
@@ -295,24 +360,7 @@ function mount(root: HTMLElement) {
     if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return;
     const { name, value } = input;
     const device = input.closest<HTMLElement>("[data-device]")?.dataset.device as Device | undefined;
-    if (device) {
-      const conn = device === "vps" ? s : s.router;
-      if (input.type === "password") {
-        passwords[device] = value;
-        input.placeholder = "";
-      } else if (name === "keyPath") conn.keyPath = value;
-      else if (name === "host" || name === "user" || name === "port") {
-        delete passwords[device];
-        const password = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
-        if (password) password.value = password.placeholder = "";
-        if (device === "router") s.snapshot = undefined;
-        else s.draft = undefined;
-        if (name === "port") {
-          if (input.validity.valid) conn.port = Number(value);
-        } else conn[name] = value;
-      }
-      return;
-    }
+    if (device && input instanceof HTMLInputElement) return editConnection(input, device, false);
     if (!input.validity.valid) return;
     switch (name) {
       case "query":
@@ -341,7 +389,10 @@ function mount(root: HTMLElement) {
     }
     if (s.view === "ssh") {
       s.draft = undefined;
-      if (name === "user") delete passwords.vps;
+      if (name === "user") {
+        delete passwords.vps;
+        resetConnection(s, "vps");
+      }
     }
     root.querySelector("#viewer")!.innerHTML = viewer(s);
   });

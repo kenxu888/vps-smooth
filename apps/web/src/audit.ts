@@ -166,9 +166,17 @@ function diagnostics(s: State, plan: OptimizationPlan, t: T) {
 
 export function auditResults(s: State) {
   const t = translate(s.locale);
+  const report = active(s);
+  const router = s.mode === "dual-sync" ? routerAudit(s, t) : "";
+  if (s.source === "live" && report.remote && !report.ipv4 && !report.ipv6 && !report.sshBanner) {
+    return `<section class="glass panel">
+      ${heading("pulse", t("链路待实测", "Link probe pending"), `<small class="hostname">${escape(report.host)}</small>`)}
+      <p>${t("已读取 SSH 系统快照。点击「一键实测」获取 TCP 延迟、丢包率与链路评分。",
+        "SSH snapshot collected. Select Probe now to measure TCP latency, packet loss and link health.")}</p>
+    </section>` + router;
+  }
   const plan = currentPlan(s);
-  return health(s, plan, t) + visualization(s, plan, t) +
-    (s.mode === "dual-sync" ? routerAudit(s, t) : "") + diagnostics(s, plan, t);
+  return health(s, plan, t) + visualization(s, plan, t) + router + diagnostics(s, plan, t);
 }
 
 export function audit(s: State, t: T) {

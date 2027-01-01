@@ -378,8 +378,35 @@ details .stack { margin-top: 12px; }
   gap: 12px;
   align-content: start;
 }
-.connection h3 { flex-wrap: wrap; }
-.connection h3 small { margin-left: auto; }
+.connectionHead, .connection h3, .connectionActions { flex-wrap: wrap; }
+.connectionHead, .keyEntry, .loginError, .deviceSpecs { grid-column: 1/-1; }
+.connectionActions { margin-left: auto; }
+.connectionActions .btn { padding: 8px 13px; min-height: 38px; font-size: .87rem; }
+.connBadge { display: inline-flex; align-items: center; gap: 8px; }
+.connBadge::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: inset 0 1px 1px var(--glint), 0 0 0 3px color-mix(in srgb, currentColor 13%, transparent);
+}
+.connBadge.muted { color: var(--muted); background: var(--track); }
+.connBadge.good { color: #006850; background: #00a8791c; }
+[data-theme="dark"] .connBadge.good { color: #5cf3c1; background: #19da9d21; }
+.loginError, .keyHint { padding: 9px 12px; border-radius: 13px; font-size: .84rem; overflow-wrap: anywhere; }
+.loginError { border: 1px solid color-mix(in srgb, var(--red) 23%, transparent); }
+.keyPicker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; align-items: end; }
+.keyPicker .btn { height: 44px; color: var(--blue); }
+.keyHint {
+  display: flex;
+  gap: 7px;
+  margin-top: 8px;
+  background: color-mix(in srgb, var(--blue) 5%, var(--film));
+  box-shadow: inset 0 1px var(--rim);
+}
+.keyHint .icon { margin-top: .12em; color: var(--teal); }
 .connection[data-device=router] { background: linear-gradient(125deg, color-mix(in srgb, var(--teal) 8%, var(--film)), var(--film)); }
 .endpoint { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(85px, .7fr) 1fr; }
 .auth { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
@@ -396,8 +423,58 @@ details .stack { margin-top: 12px; }
 .tabs button { overflow-wrap: anywhere; }
 @media (min-width: 1100px) {
   .connections:not(.two) .connection { grid-template-columns: 1.35fr 1fr; align-items: end; }
-  .connections:not(.two) h3 { grid-column: 1/-1; }
 }
+
+/* The same instrument panel can occupy a full row or half the workbench. */
+.deviceSpecs { border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
+.deviceSpecs h4, .specTile h5 { margin: 0 0 10px; font-size: .94rem; letter-spacing: -.01em; }
+.deviceSpecs h4 .icon { color: var(--teal); }
+.specGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(224px, 30%)), 1fr));
+  gap: 10px;
+}
+.specTile {
+  --accent: var(--blue);
+  padding: 13px 14px;
+  border: 1px solid var(--rim);
+  border-radius: 17px;
+  background: linear-gradient(152deg, var(--film), transparent 55%), var(--control);
+  box-shadow: inset 0 1px 2px var(--glint), 0 3px 10px var(--shadow);
+}
+.specTile:nth-child(2), .specTile:nth-child(4) { --accent: var(--purple); }
+.specTile:nth-child(5), .specTile:nth-child(6) { --accent: var(--teal); }
+.specTile h5 { font-size: .88rem; gap: 7px; }
+.specTile h5 .icon {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  width: 25px;
+  height: 25px;
+  padding: 4px;
+  border-radius: 8px;
+}
+.specTile dl, .specTile dl > div { display: grid; gap: 5px 9px; margin: 0; }
+.specTile dl { font-size: .82rem; line-height: 1.42; }
+.specTile dl > div { grid-template-columns: fit-content(45%) minmax(0, 1fr); }
+.specTile dt { color: var(--muted); }
+.specTile dd { margin: 0; text-align: right; font-weight: 600; }
+.specTile .usage { margin: 4px 0 7px; }
+.usageBar { grid-column: 1/-1; }
+.usageBar progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  color: var(--accent);
+  background: var(--track);
+  --fill: linear-gradient(100deg, var(--accent), var(--cyan));
+}
+.usageBar progress::-webkit-progress-bar { background: transparent; }
+.usageBar progress::-webkit-progress-value { border-radius: 8px; background: var(--fill); }
+.usageBar progress::-moz-progress-bar { border-radius: 8px; background: var(--fill); }
 
 /* Native modal top layer keeps focus and scrolling inside the sheet. */
 body:has(dialog[open]) { overflow: hidden; }
@@ -625,6 +702,11 @@ p + .delivery { margin-top: 14px; }
   .brand { font-size: 1.05rem; gap: 6px; }
   .brand small { font-size: .65rem; }
   .workbench .spread { align-items: stretch; flex-direction: column; }
+  .connectionActions { justify-content: space-between; width: 100%; }
+  .connection h3 small { margin-left: auto; }
+  .connection .btn { min-height: 44px; }
+  .keyPicker .btn { padding-inline: 9px; gap: 5px; }
+  .specTile { padding: 12px; }
   .probeOptions small, .modes { flex-basis: auto; }
   .actions .btn:nth-child(2) { order: 2; }
   .actions .btn:nth-child(3) { order: 3; }
