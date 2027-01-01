@@ -4,7 +4,7 @@ import {
   PROBE_VERSION, REMOTE_INSPECT_SCRIPT, inspectRemoteViaSsh, parseRemoteSnapshot,
   probeHost, probeMany, type CommandRunner, type DnsLookup
 } from "../src/index.js";
-import { closedPort, listen } from "./loopback.js";
+import { closedPort, listen, waitForCount } from "./loopback.js";
 import { hasSh, runFixture } from "./inspect-fixture.js";
 
 const local = "127.0.0.1";
@@ -62,6 +62,7 @@ describe("host orchestration", () => {
       expect(runCommand.mock.calls[0]![1].at(-1)).toBe(local);
       expect(lookup).not.toHaveBeenCalled();
       expect((await probeHost({ ...options, family: 6 })).preferredFamily).toBe("none");
+      await waitForCount(() => connections, 2);
     } finally {
       await server.close();
     }

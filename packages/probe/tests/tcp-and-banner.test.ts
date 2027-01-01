@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { probeSshBanner, probeTcpStack } from "../src/index.js";
 import { classifySocketError } from "../src/socket.js";
-import { closedPort, listen } from "./loopback.js";
+import { closedPort, listen, waitForCount } from "./loopback.js";
 
 const local = "127.0.0.1";
 
@@ -21,6 +21,7 @@ describe("TCP connect sampling", () => {
       expect(stats.jitterMs).toBeCloseTo(deltas.reduce((a, b) => a + b) / 3, 9);
       expect(stats.minMs).toBe(Math.min(...times));
       expect(stats.p95Ms).toBe(Math.max(...times));
+      await waitForCount(() => connections, 4);
     } finally {
       await server.close();
     }

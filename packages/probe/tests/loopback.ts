@@ -38,3 +38,11 @@ export async function closedPort() {
   await server.close();
   return server.port;
 }
+
+/** Let kqueue/epoll flush the final accept() before server.close() drops the listen fd. */
+export async function waitForCount(get: () => number, expected: number, timeoutMs = 500) {
+  const deadline = performance.now() + timeoutMs;
+  while (get() < expected && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
