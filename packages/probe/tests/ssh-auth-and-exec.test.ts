@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
@@ -11,7 +12,8 @@ import {
 } from "../src/index.js";
 
 const exec = vi.hoisted(() => vi.fn());
-vi.mock("node:child_process", async original => ({ ...await original<object>(), execFile: exec }));
+const spawnMock = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", async original => ({ ...await original<object>(), execFile: exec, spawn: spawnMock }));
 
 const host = "127.0.0.1";
 const script = "printf 'done\\n'\n";
@@ -58,6 +60,8 @@ describe("SSH error classification", () => {
     ["Could not resolve hostname router", "host-unreachable"],
     ["Name or service not known", "host-unreachable"],
     ["No address associated with hostname", "host-unreachable"],
+    ["Unable to negotiate with 192.168.1.1 port 22: no matching host key type found. Their offer: ssh-rsa", "legacy-algorithm"],
+    ["no matching key exchange method found. Their offer: diffie-hellman-group14-sha1", "legacy-algorithm"],
     ["Connection closed by remote host", "unknown"],
     ["", "unknown"]
   ])("classifies %s as %s", (stderr, code) => {
@@ -237,22 +241,74 @@ describe("OpenSSH execution", () => {
     expect(result).toMatchObject({ ok: false, exitCode: -1, stdout: "", stderr: "" });
   });
 
-  it("closes the real adapter's stdin and preserves sudo diagnostics after a broken pipe", async () => {
+  it("closes the real adapter's stdin, detaches password sessions, handles timeouts, and preserves sudo diagnostics", async () => {
     let body = "";
-    exec.mockImplementationOnce((file, args, options, callback) => {
-      const stdin = new PassThrough();
-      stdin.on("data", chunk => { body += chunk; });
-      stdin.on("finish", () => {
-        stdin.emit("error", new Error("EPIPE"));
-        callback({ code: 1 }, "", "sudo: a password is required");
+    spawnMock.mockImplementationOnce(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn()
       });
-      return { stdin };
+      child.stdin.on("data", chunk => { body += chunk; });
+      child.stdin.on("finish", () => {
+        child.stdin.emit("error", new Error("EPIPE"));
+        child.stderr.end("sudo: a password is required");
+        child.stdout.end();
+        child.emit("close", 1);
+      });
+      return child;
     });
     const result = await executeRemoteScript({ host, user: "operator" }, script, { timeoutMs: 60000 });
     expect(body).toBe(script);
-    expect(exec).toHaveBeenCalledWith("ssh", expect.arrayContaining(["sudo -n bash -s"]),
-      expect.objectContaining({ shell: false, windowsHide: true, timeout: 60000 }), expect.any(Function));
+    expect(spawnMock).toHaveBeenCalledWith("ssh", expect.arrayContaining(["sudo -n bash -s"]),
+      expect.objectContaining({ shell: false, windowsHide: true, detached: false }));
     expect(result.error).toContain("需要免密 sudo 或使用 root 账户执行远程优调");
+
+    // Password mode detaches from any controlling console so OpenSSH 8.1 invokes SSH_ASKPASS,
+    // and process timeout classifies cleanly as "timeout" instead of "unknown".
+    spawnMock.mockImplementationOnce(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        kill: vi.fn(() => { child.emit("close", null); })
+      });
+      return child;
+    });
+    const timed = await runSshCommand({ host, authMode: "password", password: randomUUID() }, "true", { timeoutMs: 200 });
+    expect(spawnMock).toHaveBeenLastCalledWith("ssh", expect.any(Array),
+      expect.objectContaining({ shell: false, windowsHide: true, detached: true }));
+    expect(timed).toMatchObject({ ok: false, exitCode: 124, errorCode: "timeout" });
+  });
+
+  it("retries once with +ssh-rsa when a legacy router only offers ssh-rsa host keys", async () => {
+    const runner = vi.fn<SshProcessRunner>()
+      .mockResolvedValueOnce({
+        code: 255, stdout: "",
+        stderr: "Unable to negotiate with 192.168.1.1 port 22: no matching host key type found. Their offer: ssh-rsa"
+      })
+      .mockResolvedValueOnce({ code: 0, stdout: "OK\n", stderr: "" });
+    const result = await runSshCommand({ host, user: "root" }, "echo OK", { runner });
+    expect(result.ok).toBe(true);
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner.mock.calls[1]![1]).toContain("HostKeyAlgorithms=+ssh-rsa");
+    expect(runner.mock.calls[1]![1]).toContain("StrictHostKeyChecking=accept-new");
+  });
+
+  it.skipIf(process.platform !== "win32")("falls back to node.exe PE preload when Windows OpenSSH rejects .cmd with error:193", async () => {
+    const password = randomUUID();
+    let secondAskpass = "";
+    let secondNodeOptions = "";
+    const runner = vi.fn<SshProcessRunner>(async (_file, _args, { env }) => {
+      if (runner.mock.calls.length === 1) {
+        return { code: 255, stdout: "", stderr: "CreateProcessW failed error:193\r\nssh_askpass: posix_spawnp: Unknown error" };
+      }
+      secondAskpass = env.SSH_ASKPASS ?? "";
+      secondNodeOptions = env.NODE_OPTIONS ?? "";
+      return { code: 0, stdout: "OK\n", stderr: "" };
+    });
+    const result = await runSshCommand({ host, authMode: "password", password }, "echo OK", { runner });
+    expect(result.ok).toBe(true);
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(secondAskpass).toBe(process.execPath);
+    expect(secondNodeOptions).toMatch(/^--require="[^"]+askpass\.cjs"$/);
+    expect(runner.mock.calls[1]![2].env.NODE_OPTIONS).toBeUndefined();
   });
 });
 

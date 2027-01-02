@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/probe",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Dual-stack network probes, OpenSSH execution, Linux and OpenWrt inspection, and managed SSH client configuration",
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@vps-smooth/core": "1.0.2"
+    "@vps-smooth/core": "1.0.3"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

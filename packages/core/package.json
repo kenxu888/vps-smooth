@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/core",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Zero-dependency VPS and router tuning, SSH link scoring, dual-sync planning, 26 audit rules and before/after reports",
   "license": "MIT",
   "type": "module",

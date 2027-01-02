@@ -12,7 +12,7 @@ const combinations = PRESET_SCENARIOS.flatMap(preset => VPS_PROFILES.flatMap(({ 
 
 describe("generator release matrix", () => {
   it("covers all 144 requested combinations", () => {
-    expect(GENERATOR_VERSION).toBe("1.0.2");
+    expect(GENERATOR_VERSION).toBe("1.0.3");
     expect(combinations).toHaveLength(144);
   });
 

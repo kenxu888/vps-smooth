@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -244,6 +245,13 @@ console.log(JSON.stringify([CORE_VERSION, PROBE_VERSION, GENERATOR_VERSION, glob
     const detached = scratch();
     const rebuilt = buildStandalone({ root, outDir: detached });
     expect(JSON.parse(node(detached, rebuilt.bundlePath))).toEqual([version, version, version, expected]);
+    const askpassSecret = "p@ss!word & %secret%";
+    const askpassOut = execFileSync(process.execPath, [rebuilt.bundlePath, "root@192.168.1.1's password:"], {
+      cwd: detached,
+      encoding: "utf8",
+      env: { ...process.env, VPS_SMOOTH_ASKPASS_MODE: "1", VPS_SMOOTH_SSH_SECRET: askpassSecret }
+    });
+    expect(askpassOut).toBe(askpassSecret + "\n");
   });
 });
 

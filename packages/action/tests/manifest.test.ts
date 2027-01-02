@@ -9,7 +9,7 @@ const yaml = readFileSync(new URL("../../../action.yml", import.meta.url), "utf8
 
 it("exports the action package version under both public names", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  expect(ACTION_VERSION).toBe("1.0.2");
+  expect(ACTION_VERSION).toBe("1.0.3");
   expect(PACKAGE_VERSION).toBe(ACTION_VERSION);
   expect(pkg.version).toBe(ACTION_VERSION);
 });

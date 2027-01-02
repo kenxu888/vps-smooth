@@ -14,7 +14,7 @@ describe("server optimization", () => {
   it("keeps the 1C1G kernel window under 8 MiB and limits journal and swap growth", () => {
     const plan = micro();
     const conf = generateSysctlConf(plan);
-    expect(conf).toMatch(/VPS Smooth v1\.0\.2 .* \d{4}-\d\d-\d\d UTC/);
+    expect(conf).toMatch(/VPS Smooth v1\.0\.3 .* \d{4}-\d\d-\d\d UTC/);
     expect(conf).toContain("OCI AMD Micro 1C1G (oci-amd-micro) · RAM cap 1024 MiB");
     expect(conf).toContain("RTT 215 ms · BDP 51.26 MiB");
     expect(conf).toContain("net.core.rmem_max = 8388608");

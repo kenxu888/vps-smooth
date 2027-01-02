@@ -1,14 +1,14 @@
 <div align="center">
 
-# VPS Smooth v1.0.2
+# VPS Smooth v1.0.3
 
 **Zero-dependency Xshell-style pre-SSH prober, Oracle Cloud (OCI) / Linux VPS + OpenWrt / ImmortalWrt Side & Soft-Router bidirectional one-click tuner, lockout-safe rollback suite, and before/after comparison workbench**
 
-[![Version](https://img.shields.io/badge/Version-v1.0.2-2563eb.svg)](https://github.com/kenxu888/vps-smooth/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.0.3-2563eb.svg)](https://github.com/kenxu888/vps-smooth/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/Runtime%20Dependencies-0-10b981.svg)](#architecture--testing)
 [![Audit Rules](https://img.shields.io/badge/Audit%20Rules-26%20%C2%B7%20VPS%20%2B%20Router-6366f1.svg)](#26-built-in-vps--router-audit-rules)
-[![Tests](https://img.shields.io/badge/Tests-882%20passed-2563eb.svg)](#architecture--testing)
+[![Tests](https://img.shields.io/badge/Tests-887%20passed-2563eb.svg)](#architecture--testing)
 [![Online Workbench](https://img.shields.io/badge/Live%20Workbench-GitHub%20Pages-4f46e5.svg)](https://kenxu888.github.io/vps-smooth/)
 
 [简体中文](./README.md) · English · [User Guide (ZH)](./docs/USER_GUIDE.md) · [Live Workbench](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux Releases](https://github.com/kenxu888/vps-smooth/releases/latest) · [Community · LINUX DO](https://linux.do/)
@@ -17,7 +17,7 @@
 
 ---
 
-**VPS Smooth v1.0.2** unifies pre-SSH link diagnostics and safe dual-end optimization in a single zero-runtime-dependency toolkit:
+**VPS Smooth v1.0.3** unifies pre-SSH link diagnostics and safe dual-end optimization in a single zero-runtime-dependency toolkit:
 
 - **Xshell-Style Direct Connection, One-Click Login & Full Hardware Telemetry**: Enter `IP / Port / Username` with **SSH Agent**, **Private Key file** (including native **Browse…** OS file picker, inline guidance, and automatic quote-stripping for copied paths), or **ephemeral in-memory Password** (`SSH_ASKPASS_REQUIRE=force`, never written to disk, `localStorage`, or logs). Click **Connect** (or press `Enter`) to verify login and expand a 6-tile Liquid Glass **Device Hardware & Network Bento Panel** (OS/kernel/uptime, CPU model/cores/load, RAM/Swap & Storage/`/overlay` meters, primary NIC & negotiated link speed/duplex/driver/MTU/IP/gateway, congestion/qdisc/firewall/conntrack).
 - **Three One-Click Tuning Modes**:
@@ -46,25 +46,25 @@ Measured after dual-sync tuning on **Oracle Cloud San Jose (SJC) ARM A1 4C+24G +
 ## Visual Preview (Volumetric Liquid Glass · Light Pearlescent & Dark Sapphire)
 
 ### 1. Light Pearlescent · Link Audit & Direct Connection (Connect Login + Private Key Guide & Native Browse Picker + 3D Score Ring)
-![VPS Smooth v1.0.2 Link Audit](docs/assets/screenshot-probe-light.png)
+![VPS Smooth v1.0.3 Link Audit](docs/assets/screenshot-probe-light.png)
 
 ### 2. Light Pearlescent · VPS + Side/Soft-Router Dual Connected Telemetry Panels (Live Status + CPU / RAM / `/overlay` / Negotiated Link Speed)
-![VPS Smooth v1.0.2 Dual-Sync Tuning](docs/assets/screenshot-dual-light.png)
+![VPS Smooth v1.0.3 Dual-Sync Tuning](docs/assets/screenshot-dual-light.png)
 
 ### 3. Light Pearlescent · Wide Single-VPS Hardware & Network Telemetry Panel (`4 Gbps · Full Duplex` · BBR / `fq` / Firewall)
-![VPS Smooth v1.0.2 VPS Hardware Telemetry](docs/assets/screenshot-vps-specs-light.png)
+![VPS Smooth v1.0.3 VPS Hardware Telemetry](docs/assets/screenshot-vps-specs-light.png)
 
 ### 4. Light Pearlescent · Post-Tuning Verification & Before/After Comparison Modal (Intranet/Internet Checks + Pre-Tuning Issues + `.md` Export)
-![VPS Smooth v1.0.2 Post-Tuning Comparison Modal](docs/assets/screenshot-modal-light.png)
+![VPS Smooth v1.0.3 Post-Tuning Comparison Modal](docs/assets/screenshot-modal-light.png)
 
 ### 5. Light Pearlescent · Built-in `?` User Guide Dialog
-![VPS Smooth v1.0.2 Built-in Guide](docs/assets/screenshot-help-light.png)
+![VPS Smooth v1.0.3 Built-in Guide](docs/assets/screenshot-help-light.png)
 
 ### 6. Light Pearlescent · Dual-Sync Alignment & Lockout-Safe Rollbackable Script Bundle
-![VPS Smooth v1.0.2 Dual-Sync Alignment](docs/assets/screenshot-server-light.png)
+![VPS Smooth v1.0.3 Dual-Sync Alignment](docs/assets/screenshot-server-light.png)
 
 ### 7. Dark Sapphire · Multi-Node Concurrent Comparison (P50 / P95 Latency & Rank #1 Selection)
-![VPS Smooth v1.0.2 Multi-Node Compare](docs/assets/screenshot-compare-dark.png)
+![VPS Smooth v1.0.3 Multi-Node Compare](docs/assets/screenshot-compare-dark.png)
 
 ---
 
@@ -106,7 +106,7 @@ node packages/cli/dist/bin.js rules
 npm run build         # Build all 6 workspaces, static workbench & action.cjs
 npm run typecheck     # Strict TypeScript check across all workspaces
 npm test              # 852 unit & integration tests (incl. SSH diagnostics, host-key reset, hardware telemetry, auto-rollback & real Bash/POSIX sh tests)
-npm run test:release  # 26 packaging/archive/SEA/guide tests (882 / 882 total)
+npm run test:release  # 26 packaging/archive/SEA/guide tests (887 / 887 total)
 npm run check:bundle  # Verify byte-for-byte deterministic packages/action/dist/action.cjs
 ```
 

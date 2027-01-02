@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/generator",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Portable SSH config, VPS and OpenWrt/Linux router apply and rollback scripts, and dual-sync audit plans",
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@vps-smooth/core": "1.0.2"
+    "@vps-smooth/core": "1.0.3"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

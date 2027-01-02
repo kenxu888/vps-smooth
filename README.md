@@ -1,14 +1,14 @@
 <div align="center">
 
-# VPS Smooth v1.0.2
+# VPS Smooth v1.0.3
 
 **零运行时依赖的 Xshell 式直连实测、甲骨文 OCI / Linux VPS + OpenWrt / ImmortalWrt 旁软路由双向一键优调、防锁死可回滚与优调前后对比工作台**
 
-[![Version](https://img.shields.io/badge/Version-v1.0.2-2563eb.svg)](https://github.com/kenxu888/vps-smooth/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.0.3-2563eb.svg)](https://github.com/kenxu888/vps-smooth/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/Runtime%20Dependencies-0-10b981.svg)](#架构设计与本地测试)
 [![Audit Rules](https://img.shields.io/badge/Audit%20Rules-26%20%C2%B7%20VPS%20%2B%20Router-6366f1.svg)](#26-条内置预检与双端审计规则)
-[![Tests](https://img.shields.io/badge/Tests-882%20passed-2563eb.svg)](#架构设计与本地测试)
+[![Tests](https://img.shields.io/badge/Tests-887%20passed-2563eb.svg)](#架构设计与本地测试)
 [![Online Workbench](https://img.shields.io/badge/Live%20Workbench-GitHub%20Pages-4f46e5.svg)](https://kenxu888.github.io/vps-smooth/)
 
 简体中文 · [English](./README.en.md) · **[保姆级使用指南](./docs/USER_GUIDE.md)** · [在线工作台](https://kenxu888.github.io/vps-smooth/) · [Win / Mac / Linux 下载包](https://github.com/kenxu888/vps-smooth/releases/latest) · [社区交流 · LINUX DO](https://linux.do/)
@@ -17,11 +17,11 @@
 
 ---
 
-**为什么需要 VPS Smooth v1.0.2？**
+**为什么需要 VPS Smooth v1.0.3？**
 
 传统 VPS 优化脚本往往需要“先盲连 SSH 再跑黑盒命令”，既容易把甲骨文 **AMD 1C1G Micro** 的套接字缓冲区拉爆导致 OOM、忽略国内宽带 PPPoE / 旁路由导致的 **PMTU 黑洞与 `rp_filter` 非对称丢包**、甚至用 `iptables -F` 把自己锁在门外；而且只调 VPS 单边，家庭旁路由 / OpenWrt 软路由没同步，SSH 和长连接依然卡顿断流。
 
-**VPS Smooth v1.0.2** 把全链路打通为一个**安全、直观、可回滚的闭环**：
+**VPS Smooth v1.0.3** 把全链路打通为一个**安全、直观、可回滚的闭环**：
 - **Xshell 式零依赖直连 + 一键「连接登录」与设备全参数体检**：直接填 `IP / 端口 / 用户名` + `本机免密 / 私钥文件 / 密码`（私钥支持点 **「浏览…」** 弹出系统选文件窗口或粘贴自动去引号；密码仅驻留内存，借助 OpenSSH `SSH_ASKPASS_REQUIRE=force` 临时传递，绝不写磁盘、不进 `localStorage`、不落日志）。点击 **「连接登录」**（或按回车）即亮绿灯并展开 **6 格设备硬件与网络全参数 Bento 面板**（发行版/内核/运行时长、CPU 型号/核数/负载、内存/Swap 进度条、硬盘与 OpenWrt `/overlay` 空间、主网卡及物理协商速率/双工/驱动/MTU/IP/网关、拥塞控制/队列/防火墙/`conntrack`）。
 - **三模式一键实测与一键优调**：支持 **仅调 VPS**、**仅调旁路由 / 软路由（OpenWrt / ImmortalWrt / Linux 网关）**、以及 **VPS + 旁软路由双向联动优调**（自动对齐双端 MTU/MSS、BBR/fq/fq_codel 与三方 KeepAlive/conntrack 超时）。
 - **强制「内网 + 外网」双检验收，异常自动回滚**：优调写入完成后，系统**绝不草率报成功**，而是立刻实测内网（LAN 接口/网关 + 路由器/VPS SSH 管理）与外网（本机外网多端点 + 路由器 WAN + VPS 外网出口）；**两项全部通过才正式交付，任一异常自动按安全逆序回滚保护**。
@@ -51,25 +51,25 @@
 ## 界面预览（立体液态玻璃风格 · 浅色珠光 / 深色蓝宝石）
 
 ### 1. 浅色珠光 · 链路体检与 Xshell 直连面板（`连接登录` + 私钥指引 / 自动去引号 / 原生「浏览…」选文件 + 3D 评分环）
-![VPS Smooth v1.0.2 链路体检](docs/assets/screenshot-probe-light.png)
+![VPS Smooth v1.0.3 链路体检](docs/assets/screenshot-probe-light.png)
 
 ### 2. 浅色珠光 · VPS + 旁软路由双端登录与全参数硬件 Bento 体检面板（绿灯已连接 + CPU / 内存 / 闪存 `/overlay` / 网卡协商速率）
-![VPS Smooth v1.0.2 双端已连接硬件面板](docs/assets/screenshot-dual-light.png)
+![VPS Smooth v1.0.3 双端已连接硬件面板](docs/assets/screenshot-dual-light.png)
 
 ### 3. 浅色珠光 · 单端宽屏设备硬件与网络全参数面板（3 列 Bento 栅格 · `4 Gbps · 全双工` · BBR/`fq`/防火墙一目了然）
-![VPS Smooth v1.0.2 设备硬件与网络全参数](docs/assets/screenshot-vps-specs-light.png)
+![VPS Smooth v1.0.3 设备硬件与网络全参数](docs/assets/screenshot-vps-specs-light.png)
 
 ### 4. 浅色珠光 · 优调前后完整对比弹窗（内/外网双检验收 + 总分跃升 + 优调前全部问题清单 + 导出 `.md` / 一键回滚）
-![VPS Smooth v1.0.2 优调前后对比对话框](docs/assets/screenshot-modal-light.png)
+![VPS Smooth v1.0.3 优调前后对比对话框](docs/assets/screenshot-modal-light.png)
 
 ### 5. 浅色珠光 · 网页内置 `?` 使用说明弹窗（认证方式 / 三模式 / 五步双检验收与回滚速查）
-![VPS Smooth v1.0.2 内置使用说明](docs/assets/screenshot-help-light.png)
+![VPS Smooth v1.0.3 内置使用说明](docs/assets/screenshot-help-light.png)
 
 ### 6. 浅色珠光 · 双端协同对齐与防锁死产物包（MTU/MSS · BBR/AQM · 三方保活 + 6 份可审计可回滚脚本）
-![VPS Smooth v1.0.2 双端协同对齐与脚本](docs/assets/screenshot-server-light.png)
+![VPS Smooth v1.0.3 双端协同对齐与脚本](docs/assets/screenshot-server-light.png)
 
 ### 7. 深色蓝宝石 · 多节点并发横评（首尔 / 东京 / 凤凰城 P50 & P95 延迟对比 + Rank #1 一键选用）
-![VPS Smooth v1.0.2 深色蓝宝石多节点横评](docs/assets/screenshot-compare-dark.png)
+![VPS Smooth v1.0.3 深色蓝宝石多节点横评](docs/assets/screenshot-compare-dark.png)
 
 ---
 
@@ -177,7 +177,7 @@ node packages/cli/dist/bin.js rules
 ## GitHub Action 集成
 
 ```yaml
-- uses: kenxu888/vps-smooth@v1.0.2
+- uses: kenxu888/vps-smooth@v1.0.3
   with:
     profile: oci-amd-micro
     client-os: linux
@@ -204,7 +204,7 @@ vps-smooth/
 npm run build         # 编译 6 个 workspace、静态工作台与 action.cjs
 npm run typecheck     # 全量严格 TypeScript 检查
 npm test              # 852 项单元与集成测试（含 SSH 精准错误诊断、清指纹重连、全参数采集、内/外网验收自动回滚与真实 Bash/POSIX sh 测试）
-npm run test:release  # 26 项打包/SEA/双语说明/归档测试（总计 882 / 882 通过）
+npm run test:release  # 26 项打包/SEA/双语说明/归档测试（总计 887 / 887 通过）
 npm run check:bundle  # 校验 packages/action/dist/action.cjs 确定性一致
 ```
 

@@ -18,7 +18,7 @@ export type Device = "vps" | "router";
 export type ConnState = "idle" | "connecting" | "connected" | "error";
 const sshErrorCodes = [
   "host-key-changed", "auth-failed", "connection-refused", "timeout",
-  "host-unreachable", "key-permissions", "ssh-not-found", "unknown"
+  "host-unreachable", "key-permissions", "legacy-algorithm", "ssh-not-found", "unknown"
 ] as const;
 export type SshErrorCode = typeof sshErrorCodes[number];
 type ConnectionStatus = { state: ConnState; error?: string; errorCode?: SshErrorCode; target?: string };

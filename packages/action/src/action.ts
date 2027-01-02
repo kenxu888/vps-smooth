@@ -7,7 +7,7 @@ import {
 import { parseInputs, type Environment } from "./inputs.js";
 import { aggregate, formatMarkdown, type AuditReport } from "./report.js";
 
-export const ACTION_VERSION = "1.0.2";
+export const ACTION_VERSION = "1.0.3";
 
 export interface ActionResult {
   outputs: ActionOutputs;

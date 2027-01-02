@@ -8,7 +8,7 @@ afterEach(() => {
 
 describe("parseArgs", () => {
   it("defaults to help and handles both forms of version and help", () => {
-    expect(CLI_VERSION).toBe("1.0.2");
+    expect(CLI_VERSION).toBe("1.0.3");
     expect(parseArgs([])).toEqual({ command: "help", lang: detectOsLocale() });
     expect(parseArgs(["--lang", "zh", "-h"])).toEqual({ command: "help", lang: "zh" });
     expect(parseArgs(["plan", "--help"])).toMatchObject({ command: "help", topic: "plan" });

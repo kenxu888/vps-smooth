@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { chmod, copyFile, link, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isSea } from "node:sea";
 import { runCommand, type CommandResult, type CommandRunner } from "./command.js";
 import { validateHost, validatePort, validateTimeoutMs } from "./validate.js";
 
@@ -12,6 +13,7 @@ export type SshErrorCode =
   | "timeout"
   | "host-unreachable"
   | "key-permissions"
+  | "legacy-algorithm"
   | "ssh-not-found"
   | "unknown";
 
@@ -32,6 +34,9 @@ export function classifySshStderr(stderr: string, exitCode?: number): SshErrorCo
   }
   if (/UNPROTECTED PRIVATE KEY FILE|bad permissions|Permissions .* are too open/i.test(stderr)) {
     return "key-permissions";
+  }
+  if (/Unable to negotiate|no matching host key type|no matching key exchange|no matching cipher|no matching MAC/i.test(stderr)) {
+    return "legacy-algorithm";
   }
   if (/Permission denied|Authentication failed|Too many authentication failures|No more authentication methods/i.test(stderr)) {
     return "auth-failed";
@@ -130,30 +135,110 @@ export function validateSshConnection({
   return { host: address, user, port, authMode, timeoutMs, strictHostKeyChecking };
 }
 
+const MAX_BUFFER = 4 * 1024 * 1024;
+const isAsciiPath = (value: string) => /^[\x20-\x7E]+$/.test(value);
+
+function askpassTempRoot(): string {
+  const base = tmpdir();
+  if (process.platform !== "win32" || isAsciiPath(base)) return base;
+  for (const candidate of [process.env.PUBLIC, process.env.ProgramData, "C:\\Windows\\Temp"]) {
+    if (candidate && isAsciiPath(candidate)) return candidate;
+  }
+  return base;
+}
+
+function isSeaRuntime(): boolean {
+  try {
+    return isSea();
+  } catch {
+    return false;
+  }
+}
+
 const runProcess: SshProcessRunner = (file, args, { timeout, env, stdin }) =>
   new Promise((resolve, reject) => {
     const childEnv = { ...process.env };
     for (const key of Object.keys(childEnv)) {
-      if (/^(VPS_SMOOTH_SSH_SECRET|SSH_ASKPASS|SSH_ASKPASS_REQUIRE)$/i.test(key)) delete childEnv[key];
+      if (/^(VPS_SMOOTH_SSH_SECRET|VPS_SMOOTH_ASKPASS_MODE|SSH_ASKPASS|SSH_ASKPASS_REQUIRE)$/i.test(key)) {
+        delete childEnv[key];
+      }
     }
     let writeFailed = false;
-    const child = execFile(file, args, {
-      shell: false, windowsHide: true, timeout, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+    let settled = false;
+    let timedOut = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+
+    // Detaching password-auth SSH strips any inherited console/TTY so OpenSSH < 8.4
+    // (including Windows 10 OpenSSH_for_Windows_8.1p1) invokes SSH_ASKPASS instead of hanging.
+    const child = spawn(file, args, {
+      shell: false,
+      windowsHide: true,
+      detached: Boolean(env.SSH_ASKPASS),
+      stdio: ["pipe", "pipe", "pipe"],
       env: Object.assign(childEnv, env)
-    }, (error, stdout, stderr) => {
-      if (error && typeof error.code !== "number") return reject(error);
-      if (!error && writeFailed) return reject(new Error("Incomplete SSH stdin"));
-      resolve({ stdout, stderr, code: error ? Number(error.code) : 0 });
     });
+
+    const finish = (err: Error | null, result?: SshProcessResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(result!);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill(); } catch { /* ignore */ }
+    }, timeout);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_BUFFER) {
+        try { child.kill(); } catch { /* ignore */ }
+        finish(new Error("SSH stdout exceeded maxBuffer"));
+        return;
+      }
+      outChunks.push(chunk);
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_BUFFER) {
+        try { child.kill(); } catch { /* ignore */ }
+        finish(new Error("SSH stderr exceeded maxBuffer"));
+        return;
+      }
+      errChunks.push(chunk);
+    });
+
+    child.on("error", error => finish(error));
+    child.on("close", code => {
+      const stdout = Buffer.concat(outChunks).toString("utf8");
+      let stderr = Buffer.concat(errChunks).toString("utf8");
+      if (timedOut) {
+        stderr = stderr ? `${stderr}\nConnection timed out` : "Connection timed out";
+        return finish(null, { stdout, stderr, code: 124 });
+      }
+      const exitCode = typeof code === "number" ? code : 1;
+      if (exitCode === 0 && writeFailed) return finish(new Error("Incomplete SSH stdin"));
+      finish(null, { stdout, stderr, code: exitCode });
+    });
+
     // An early sudo/SSH rejection may close the pipe before the whole script is written.
-    child?.stdin?.on("error", () => { writeFailed = true; });
-    child?.stdin?.end(stdin);
+    child.stdin?.on("error", () => { writeFailed = true; });
+    child.stdin?.end(stdin);
   });
 
 // Delayed expansion keeps Windows command metacharacters in the value literal.
 const askpass = process.platform === "win32"
   ? "@setlocal EnableDelayedExpansion\r\n@echo(!VPS_SMOOTH_SSH_SECRET!\r\n"
   : "#!/bin/sh\nprintf '%s\\n' \"$VPS_SMOOTH_SSH_SECRET\"\n";
+
+const askpassNodePreload =
+  "process.stdout.write((process.env.VPS_SMOOTH_SSH_SECRET ?? '') + '\\n');\nprocess.exit(0);\n";
 
 /** remoteCommand is trusted remote shell code. Pass script bodies via stdin. */
 export async function runSshCommand(
@@ -188,20 +273,68 @@ export async function runSshCommand(
   const env: NodeJS.ProcessEnv = {};
   let dir: string | undefined;
   let launchingSsh = false;
+  const seaWin = process.platform === "win32" && isSeaRuntime();
   try {
     if (authMode === "password") {
-      dir = await mkdtemp(join(tmpdir(), "vps-smooth-askpass-"));
-      const helper = join(dir, process.platform === "win32" ? "askpass.cmd" : "askpass.sh");
-      await writeFile(helper, askpass, { flag: "wx", mode: 0o700 });
-      if (process.platform !== "win32") await chmod(helper, 0o700);
-      env.SSH_ASKPASS = helper;
+      if (seaWin) {
+        // In packaged Windows SEA builds (vps-smooth.exe), invoke the native PE binary
+        // itself as SSH_ASKPASS so Windows 10 OpenSSH 8.1p1 CreateProcessW never hits error:193.
+        if (isAsciiPath(process.execPath)) {
+          env.SSH_ASKPASS = process.execPath;
+        } else {
+          dir = await mkdtemp(join(askpassTempRoot(), "vps-smooth-askpass-"));
+          const exeHelper = join(dir, "askpass.exe");
+          try {
+            await link(process.execPath, exeHelper);
+          } catch {
+            await copyFile(process.execPath, exeHelper);
+          }
+          env.SSH_ASKPASS = exeHelper;
+        }
+        env.VPS_SMOOTH_ASKPASS_MODE = "1";
+      } else {
+        dir = await mkdtemp(join(askpassTempRoot(), "vps-smooth-askpass-"));
+        const helper = join(dir, process.platform === "win32" ? "askpass.cmd" : "askpass.sh");
+        await writeFile(helper, askpass, { flag: "wx", mode: 0o700 });
+        if (process.platform !== "win32") await chmod(helper, 0o700);
+        env.SSH_ASKPASS = helper;
+      }
       env.SSH_ASKPASS_REQUIRE = "force";
       env.DISPLAY = "vps-smooth:0";
       env.VPS_SMOOTH_SSH_SECRET = password;
     }
     launchingSsh = true;
-    const result = await runner("ssh", args, { timeout, shell: false, env, stdin });
-    const exitCode = getExitCode(result);
+    let activeArgs = args;
+    let result = await runner("ssh", activeArgs, { timeout, shell: false, env, stdin });
+    let exitCode = getExitCode(result);
+
+    // Fallback for portable (non-SEA) Windows on OpenSSH 8.1p1 where CreateProcessW rejects .cmd (error:193).
+    if (
+      exitCode !== 0 && authMode === "password" && process.platform === "win32" && !seaWin &&
+      /CreateProcessW failed error:193|posix_spawnp/i.test(result.stderr ?? "") &&
+      isAsciiPath(process.execPath)
+    ) {
+      dir ??= await mkdtemp(join(askpassTempRoot(), "vps-smooth-askpass-"));
+      const preload = join(dir, "askpass.cjs");
+      await writeFile(preload, askpassNodePreload, { flag: "wx", mode: 0o700 });
+      env.SSH_ASKPASS = process.execPath;
+      env.NODE_OPTIONS = `--require="${preload.replaceAll("\\", "/")}"`;
+      result = await runner("ssh", activeArgs, { timeout, shell: false, env, stdin });
+      exitCode = getExitCode(result);
+    }
+
+    // Fallback for legacy OpenWrt / LEDE Dropbear routers that only offer ssh-rsa host keys.
+    if (
+      exitCode !== 0 &&
+      /no matching host key type found/i.test(result.stderr ?? "") &&
+      /\bssh-rsa\b/i.test(result.stderr ?? "")
+    ) {
+      const sep = activeArgs.indexOf("--");
+      activeArgs = [...activeArgs.slice(0, sep), "-o", "HostKeyAlgorithms=+ssh-rsa", ...activeArgs.slice(sep)];
+      result = await runner("ssh", activeArgs, { timeout, shell: false, env, stdin });
+      exitCode = getExitCode(result);
+    }
+
     const scrub = (text: string) => password ? text.replaceAll(password, "[REDACTED]") : text;
     return {
       ok: exitCode === 0, exitCode, stdout: scrub(result.stdout), stderr: scrub(result.stderr ?? ""),
@@ -219,6 +352,8 @@ export async function runSshCommand(
     throw new Error("Unable to complete SSH command");
   } finally {
     delete env.VPS_SMOOTH_SSH_SECRET;
+    delete env.VPS_SMOOTH_ASKPASS_MODE;
+    delete env.NODE_OPTIONS;
     if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }

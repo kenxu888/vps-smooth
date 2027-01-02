@@ -8,7 +8,7 @@ import {
   activeClass, button, dropzone, escape, field, finding, heading, icon, num, translate, type Icon, type T
 } from "./ui.js";
 
-export const WEB_VERSION = "1.0.2";
+export const WEB_VERSION = "1.0.3";
 
 function compareView(s: State, t: T) {
   const { rankings, verdict, verdictZh, best } = comparison(s);

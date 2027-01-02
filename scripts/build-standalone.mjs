@@ -145,6 +145,10 @@ export function buildStandalone({
     console.log(cli.CLI_VERSION ?? cli.PACKAGE_VERSION);
   }`;
   const output = `"use strict";
+if (process.env.VPS_SMOOTH_ASKPASS_MODE === "1" && typeof process.env.VPS_SMOOTH_SSH_SECRET === "string") {
+  process.stdout.write(process.env.VPS_SMOOTH_SSH_SECRET + "\\n");
+  process.exit(0);
+}
 globalThis.__VPS_SMOOTH_WEB_ASSETS__ = ${JSON.stringify(assets)};
 const __modules = {
 ${modules}

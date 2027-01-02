@@ -21,7 +21,7 @@ function settings(plan: { sysctl: SysctlParam[] }) {
 
 describe("core v1 and locale selection", () => {
   it("publishes the same version for both names", () => {
-    expect(CORE_VERSION).toBe("1.0.2");
+    expect(CORE_VERSION).toBe("1.0.3");
     expect(PACKAGE_VERSION).toBe(CORE_VERSION);
   });
 

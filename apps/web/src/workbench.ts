@@ -37,6 +37,9 @@ export function loginError(t: T, code?: SshErrorCode) {
     case "key-permissions":
       return t("本机私钥文件权限过宽，OpenSSH 拒绝加载（Windows 可用 icacls 收紧为仅当前用户可读）。",
         "Private key permissions are too open for OpenSSH.");
+    case "legacy-algorithm":
+      return t("远端 SSH 仅支持旧版密钥或交换算法（老版本 OpenWrt / Dropbear 常见），与本机 OpenSSH 协商失败。",
+        "Remote SSH only offers legacy key/KEX algorithms incompatible with local OpenSSH.");
     case "ssh-not-found":
       return t("本机未找到 ssh 客户端，请先启用系统 OpenSSH 客户端。",
         "Local ssh client not found. Enable OpenSSH Client on this computer.");

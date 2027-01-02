@@ -29,7 +29,7 @@ describe("workbench rendering", () => {
     expect(s.theme).toBe("light");
     expect(s.locale).toBe("zh");
     const html = render(s);
-    for (const text of ["v1.0.2", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
+    for (const text of ["v1.0.3", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
       "调优对比", "预设模拟", "导入 probe.json", "优选协议栈", "P50 / P95 延迟", "抖动 / 丢包",
       "有效 MTU / BDP", "延迟", "稳定性", "MTU", "OCI 适配", "SSH", "安全", "SSH Banner", "PMTU"]) {
       expect(html.includes(text), text).toBe(true);
@@ -504,6 +504,8 @@ describe("device login and telemetry", () => {
       "Host unreachable or DNS lookup failed. Check the address and network."],
     ["key-permissions", "本机私钥文件权限过宽，OpenSSH 拒绝加载（Windows 可用 icacls 收紧为仅当前用户可读）。",
       "Private key permissions are too open for OpenSSH."],
+    ["legacy-algorithm", "远端 SSH 仅支持旧版密钥或交换算法（老版本 OpenWrt / Dropbear 常见），与本机 OpenSSH 协商失败。",
+      "Remote SSH only offers legacy key/KEX algorithms incompatible with local OpenSSH."],
     ["ssh-not-found", "本机未找到 ssh 客户端，请先启用系统 OpenSSH 客户端。",
       "Local ssh client not found. Enable OpenSSH Client on this computer."],
     ["unknown", "请检查 IP、端口、用户名以及本机免密/私钥/密码是否正确。",

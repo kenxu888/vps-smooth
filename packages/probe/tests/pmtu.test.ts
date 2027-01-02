@@ -1,4 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { classifyPmtuRisk, inspectRemoteViaSsh, probePmtu, type CommandRunner } from "../src/index.js";
 
@@ -9,6 +11,17 @@ vi.mock("node:child_process", () => ({
   ) => {
     if (file === "ssh") callback(null, "ARCH=aarch64\n", "");
     else callback(Object.assign(new Error(), { code: 1 }), "", "");
+  }),
+  spawn: vi.fn(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn()
+    });
+    queueMicrotask(() => {
+      child.stdout.end("ARCH=aarch64\n");
+      child.stderr.end();
+      child.emit("close", 0);
+    });
+    return child;
   })
 }));
 
@@ -26,15 +39,17 @@ function pathWithMtu(mtu: number, overhead = 28) {
 }
 
 describe("DF ping", () => {
-  it("passes the deadline and shell isolation through the default execFile adapter", async () => {
+  it("passes the deadline and shell isolation through the default adapters", async () => {
     expect(vi.isMockFunction(execFile)).toBe(true);
+    expect(vi.isMockFunction(spawn)).toBe(true);
     expect((await probePmtu(local, 4, { platform: "linux" })).status).toBe("icmp-blocked");
     expect(await inspectRemoteViaSsh({ host: local })).toEqual({ arch: "aarch64" });
-    expect(execFile).toHaveBeenCalledTimes(2);
+    expect(execFile).toHaveBeenCalledTimes(1);
     expect(execFile).toHaveBeenNthCalledWith(1, "ping", expect.any(Array),
       expect.objectContaining({ shell: false, timeout: 1000, windowsHide: true }), expect.any(Function));
-    expect(execFile).toHaveBeenNthCalledWith(2, "ssh", expect.arrayContaining(["--", local, "22"]),
-      expect.objectContaining({ shell: false, timeout: 10000, windowsHide: true }), expect.any(Function));
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenNthCalledWith(1, "ssh", expect.arrayContaining(["--", local, "22"]),
+      expect.objectContaining({ shell: false, windowsHide: true, detached: false }));
   });
 
   it.each([

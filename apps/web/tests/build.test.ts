@@ -21,8 +21,8 @@ describe("static distribution", () => {
     const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
     expect(html).toContain(`http-equiv="Content-Security-Policy" content="${csp}"`);
     expect(html).toContain('lang="zh" data-theme="light"');
-    expect(html).toContain("<title>VPS Smooth v1.0.2</title>");
-    expect(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version).toBe("1.0.2");
+    expect(html).toContain("<title>VPS Smooth v1.0.3</title>");
+    expect(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version).toBe("1.0.3");
     expect(html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g)).toEqual(['<script src="./app.js" defer></script>']);
     expect(html).toContain('href="./styles.css"');
     expect(html).not.toContain("vps-smooth-bootstrap");
@@ -592,7 +592,7 @@ describe("bundled one-click workflow", () => {
   it.each(["vps-only", "router-only", "dual-sync"] as const)("previews, confirms, compares and rolls back %s", async mode => {
     const { app, click, action, input, documentElement, fetch, comparison, dualBundle, showModal, writeText } = mountBundle(true, mode);
     expect(documentElement.lang).toBe("zh");
-    expect(app.innerHTML).toContain("v1.0.2");
+    expect(app.innerHTML).toContain("v1.0.3");
     if (mode === "dual-sync") await click({ view: "server" });
     await click({ mode });
     const vps = mode !== "router-only", router = mode !== "vps-only";

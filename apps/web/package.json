@@ -1,13 +1,13 @@
 {
   "name": "@vps-smooth/web",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Volumetric Liquid Glass dual-mode workbench for VPS Smooth (local live probing & offline GitHub Pages calculator)",
   "license": "MIT",
   "type": "module",
   "dependencies": {
-    "@vps-smooth/core": "1.0.2",
-    "@vps-smooth/generator": "1.0.2"
+    "@vps-smooth/core": "1.0.3",
+    "@vps-smooth/generator": "1.0.3"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
