@@ -21,8 +21,8 @@ describe("static distribution", () => {
     const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
     expect(html).toContain(`http-equiv="Content-Security-Policy" content="${csp}"`);
     expect(html).toContain('lang="zh" data-theme="light"');
-    expect(html).toContain("<title>VPS Smooth v1.0.1</title>");
-    expect(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version).toBe("1.0.1");
+    expect(html).toContain("<title>VPS Smooth v1.0.2</title>");
+    expect(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version).toBe("1.0.2");
     expect(html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g)).toEqual(['<script src="./app.js" defer></script>']);
     expect(html).toContain('href="./styles.css"');
     expect(html).not.toContain("vps-smooth-bootstrap");
@@ -418,6 +418,45 @@ describe("bundled one-click workflow", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("preserves device passwords and connections across mode switches and reports specific errors", async () => {
+    const { app, click, action, input, fetch, notice } = mountBundle(true, "router-only");
+    await click({ mode: "router-only" });
+    input("router", "host", "192.168.1.252");
+    await click({ auth: "password" }, "router");
+    const routerSecret = crypto.randomUUID();
+    input("router", "", routerSecret, "password");
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, snapshot: { osFamily: "openwrt", distro: "ImmortalWrt", nicDriver: "virtio_net" } }));
+    await action("connect-router");
+    expect(app.innerHTML).toContain("已连接");
+    expect(app.innerHTML).toContain("虚拟网卡（宿主机动态分配）");
+
+    // Switching to dual-sync and back to router-only must NOT wipe the router password.
+    await click({ mode: "dual-sync" });
+    await click({ mode: "router-only" });
+    await action("preview");
+    const previewCall = fetch.mock.calls.at(-1)!;
+    expect(previewCall[0]).toBe("/api/tune-router");
+    expect(JSON.parse(String(previewCall[1].body)).conn.password === routerSecret).toBe(true);
+    await action("close-dialog");
+
+    // Missing password on VPS shows an actionable message rather than the generic toast.
+    await click({ mode: "vps-only" });
+    await click({ auth: "password" }, "vps");
+    await action("preview");
+    expect(notice.textContent).toContain("密码未输入或已清空");
+
+    // Missing key path shows key guidance.
+    await click({ auth: "key" }, "vps");
+    await action("preview");
+    expect(notice.textContent).toContain("私钥完整路径");
+
+    // SSH ApiError during preview surfaces the exact localized SSH diagnosis.
+    await click({ auth: "agent" }, "vps");
+    fetch.mockResolvedValueOnce(Response.json({ ok: false, errorCode: "auth-failed", error: "denied" }, { status: 502 }));
+    await action("preview");
+    expect(notice.textContent).toContain("SSH 身份验证被拒绝");
+  });
+
   it("cancels a preview without executing and clears password memory on target or auth change", async () => {
     const { click, action, input, escape, fetch, app } = mountBundle(true, "vps-only");
     await click({ auth: "password" }, "vps");
@@ -553,7 +592,7 @@ describe("bundled one-click workflow", () => {
   it.each(["vps-only", "router-only", "dual-sync"] as const)("previews, confirms, compares and rolls back %s", async mode => {
     const { app, click, action, input, documentElement, fetch, comparison, dualBundle, showModal, writeText } = mountBundle(true, mode);
     expect(documentElement.lang).toBe("zh");
-    expect(app.innerHTML).toContain("v1.0.1");
+    expect(app.innerHTML).toContain("v1.0.2");
     if (mode === "dual-sync") await click({ view: "server" });
     await click({ mode });
     const vps = mode !== "router-only", router = mode !== "vps-only";

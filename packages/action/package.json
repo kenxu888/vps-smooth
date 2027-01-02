@@ -1,6 +1,6 @@
 {
   "name": "@vps-smooth/action",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Audit VPS Smooth probes, SSH configs, OCI/Linux sysctl plans, and OpenWrt/Linux router scripts for lockout risks.",
   "license": "MIT",
   "type": "module",
@@ -13,8 +13,8 @@
     }
   },
   "dependencies": {
-    "@vps-smooth/core": "1.0.1",
-    "@vps-smooth/generator": "1.0.1"
+    "@vps-smooth/core": "1.0.2",
+    "@vps-smooth/generator": "1.0.2"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

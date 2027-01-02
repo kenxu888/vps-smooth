@@ -21,7 +21,7 @@ function settings(plan: { sysctl: SysctlParam[] }) {
 
 describe("core v1 and locale selection", () => {
   it("publishes the same version for both names", () => {
-    expect(CORE_VERSION).toBe("1.0.1");
+    expect(CORE_VERSION).toBe("1.0.2");
     expect(PACKAGE_VERSION).toBe(CORE_VERSION);
   });
 
@@ -137,6 +137,10 @@ describe("router changes and safety boundaries", () => {
     const manual = analyzeRouterAndPlan({ rpFilter: 1, availableQdiscs: ["cake"] }, { profileId: "openwrt-arm-side" });
     expect(manual.findings.map(item => item.ruleId)).toEqual(["VS-RTR-001"]);
     expect(settings(manual)["net.core.default_qdisc"]).toBe("cake");
+    expect(analyzeRouterAndPlan({ conntrackTcpEstablished: 7440 }).conntrackTimeoutSec).toBe(7440);
+    expect(settings(analyzeRouterAndPlan({ conntrackTcpEstablished: 7440 }))["net.netfilter.nf_conntrack_tcp_timeout_established"]).toBe("7440");
+    expect(analyzeRouterAndPlan({ conntrackTcpEstablished: 432000 }).conntrackTimeoutSec).toBe(86400);
+    expect(analyzeRouterAndPlan({ conntrackTcpEstablished: 300 }).conntrackTimeoutSec).toBe(7200);
   });
 });
 

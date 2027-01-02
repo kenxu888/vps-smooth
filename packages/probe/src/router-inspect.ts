@@ -59,7 +59,15 @@ lan=
 lan_ip=
 gateway=
 if command -v uci >/dev/null 2>&1; then
-  echo "MTU_FIX=$(uci -q get 'firewall.@defaults[0].mtu_fix')"
+  mtu_fix=$(uci -q get 'firewall.@defaults[0].mtu_fix')
+  if [ -z "$mtu_fix" ]; then
+    for i in 0 1 2 3 4 5 6 7; do
+      z=$(uci -q get "firewall.@zone[$i].mtu_fix")
+      if [ "$z" = 1 ]; then mtu_fix=1; break; fi
+      if [ "$z" = 0 ] && [ -z "$mtu_fix" ]; then mtu_fix=0; fi
+    done
+  fi
+  echo "MTU_FIX=$mtu_fix"
   echo "FLOW_OFFLOADING=$(uci -q get 'firewall.@defaults[0].flow_offloading')"
   echo "PACKET_STEERING=$(uci -q get network.globals.packet_steering)"
   lan=$(uci -q get network.lan.device || uci -q get network.lan.ifname)

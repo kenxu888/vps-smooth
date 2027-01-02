@@ -68,7 +68,10 @@ export function analyzeRouterAndPlan(snapshot: RouterSystemSnapshot, options: {
   const vps = options.vpsPlan;
   const sshWindow = vps ? vps.sshClient.serverAliveInterval * vps.sshClient.serverAliveCountMax : 0;
   const tcpIdle = vps ? Number(setting(vps, "net.ipv4.tcp_keepalive_time") ?? 0) : 0;
-  const conntrackTimeoutSec = Math.max(7200, 2 * sshWindow, 2 * tcpIdle);
+  const observedTimeout = snapshot.conntrackTcpEstablished;
+  const preservedTimeout = observedTimeout !== undefined && Number.isFinite(observedTimeout) && observedTimeout > 0
+    ? Math.min(Math.floor(observedTimeout), 86400) : 0;
+  const conntrackTimeoutSec = Math.max(7200, preservedTimeout, 2 * sshWindow, 2 * tcpIdle);
   set("keepalive", "net.netfilter.nf_conntrack_tcp_timeout_established", conntrackTimeoutSec,
     "Keep established NAT mappings alive beyond both the SSH retry window and the VPS TCP idle timer.",
     "让已建立连接的 NAT 映射超时长于 SSH 重试周期和 VPS TCP 空闲计时。");

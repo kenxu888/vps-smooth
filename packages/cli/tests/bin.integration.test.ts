@@ -16,7 +16,7 @@ function bin(...args: string[]) {
 }
 
 it("runs the compiled entry point for --version", () => {
-  expect(bin("--version")).toBe("1.0.1\n");
+  expect(bin("--version")).toBe("1.0.2\n");
 });
 
 it("emits only machine-readable JSON from the compiled rules command", () => {

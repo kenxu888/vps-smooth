@@ -73,7 +73,7 @@ describe("loopback workbench", () => {
       expect(page).toContain('lang="zh"');
       const match = page.match(/<script id="vps-smooth-bootstrap" type="application\/json">(.*?)<\/script><\/body>/);
       expect(JSON.parse(match![1]!)).toEqual({
-        mode: "local", apiBase: "", version: "1.0.1", defaultOs: defaultOs(), defaultLocale: "zh", preloadedReports
+        mode: "local", apiBase: "", version: "1.0.2", defaultOs: defaultOs(), defaultLocale: "zh", preloadedReports
       });
     }
     expect(await (await fetch(ui.url + "app.js")).text()).toBe("/* embedded */");
@@ -88,7 +88,7 @@ describe("loopback workbench", () => {
     const health = await fetch(ui.url + "api/health");
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({
-      ok: true, mode: "local", version: "1.0.1", os: defaultOs(), defaultOs: defaultOs(), defaultLocale: detectOsLocale()
+      ok: true, mode: "local", version: "1.0.2", os: defaultOs(), defaultOs: defaultOs(), defaultLocale: detectOsLocale()
     });
     const target = await loopback();
     try {
@@ -111,7 +111,7 @@ describe("loopback workbench", () => {
       const ui = await listen({ lang });
       const html = await (await fetch(ui.url)).text();
       const data = JSON.parse(html.match(/id="vps-smooth-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!);
-      const expected = { version: "1.0.1", defaultLocale: lang ?? "zh", defaultOs: defaultOs() };
+      const expected = { version: "1.0.2", defaultLocale: lang ?? "zh", defaultOs: defaultOs() };
       expect(data).toMatchObject(expected);
       expect(await (await fetch(ui.url + "api/health")).json()).toMatchObject(expected);
     }

@@ -26,7 +26,7 @@ export interface PostTuningVerifyOptions {
   mode: TuningMode;
   vpsConn?: SshConnectionInput;
   routerConn?: SshConnectionInput;
-  /** Per TCP connection and SSH command, 200–30000 ms. Defaults to 5000. */
+  /** Per SSH command (and capped at 5000 ms for local TCP checks), 200–30000 ms. Defaults to 15000. */
   timeoutMs?: number;
   localInternetEndpoints?: readonly InternetEndpoint[];
   tcpCheck?: TcpReachabilityCheck;
@@ -41,14 +41,6 @@ if ip route show default 2>/dev/null | grep -Eq '^default([[:space:]]|$)' ||
   default_route=1
 fi
 echo "DEFAULT_ROUTE_OK=$default_route"`;
-
-// Run the three-second attempts in parallel within the SSH deadline. Only
-// successful probes print a line, so head selects the first reachable target.
-const outboundProbe = String.raw`probe() {
-  description=$1
-  shift
-  if "$@" >/dev/null 2>&1; then printf '%s\n' "$description"; fi
-}`;
 
 /** POSIX sh, including OpenWrt's BusyBox ash. */
 export const ROUTER_CONNECTIVITY_CHECK_SCRIPT = String.raw`${routeCheck}
@@ -69,16 +61,14 @@ else
   lan_detail='No LAN address, interface or local route'
 fi
 printf 'LAN_IP=%s\nLAN_OK=%s\nLAN_DETAIL=%s\n' "$lan_ip" "$lan_ok" "$lan_detail"
-${outboundProbe}
-wan=$( {
-  probe 'ICMP 223.5.5.5' ping -c 1 -W 3 223.5.5.5 &
-  probe 'ICMP 119.29.29.29' ping -c 1 -W 3 119.29.29.29 &
-  probe 'ICMP 1.1.1.1' ping -c 1 -W 3 1.1.1.1 &
-  probe 'ICMP 8.8.8.8' ping -c 1 -W 3 8.8.8.8 &
-  probe 'TCP 223.5.5.5:53' nc -z -w 3 223.5.5.5 53 &
-  probe 'TCP 1.1.1.1:53' nc -z -w 3 1.1.1.1 53 &
-  wait
-} | head -n 1 )
+wan=
+if ping -c 1 -W 3 223.5.5.5 >/dev/null 2>&1; then wan='ICMP 223.5.5.5'
+elif nc -z -w 3 223.5.5.5 53 >/dev/null 2>&1; then wan='TCP 223.5.5.5:53'
+elif ping -c 1 -W 3 119.29.29.29 >/dev/null 2>&1; then wan='ICMP 119.29.29.29'
+elif ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then wan='ICMP 1.1.1.1'
+elif nc -z -w 3 1.1.1.1 53 >/dev/null 2>&1; then wan='TCP 1.1.1.1:53'
+elif ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1; then wan='ICMP 8.8.8.8'
+fi
 if [ -n "$wan" ]; then
   printf 'WAN_OK=1\nWAN_DETAIL=%s\n' "$wan"
 else
@@ -99,16 +89,14 @@ else
   internal_detail='No SSH listener, loopback or default route'
 fi
 printf 'INTERNAL_OK=%s\nINTERNAL_DETAIL=%s\n' "$internal" "$internal_detail"
-${outboundProbe}
-outbound=$( {
-  probe 'ICMP 1.1.1.1' ping -c 1 -W 3 1.1.1.1 &
-  probe 'ICMP 8.8.8.8' ping -c 1 -W 3 8.8.8.8 &
-  probe 'ICMP 223.5.5.5' ping -c 1 -W 3 223.5.5.5 &
-  probe 'TCP 1.1.1.1:53' nc -z -w 3 1.1.1.1 53 &
-  probe 'TCP 8.8.8.8:53' nc -z -w 3 8.8.8.8 53 &
-  probe 'HTTPS 1.1.1.1' curl -sS --connect-timeout 3 -o /dev/null https://1.1.1.1 &
-  wait
-} | head -n 1 )
+outbound=
+if ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then outbound='ICMP 1.1.1.1'
+elif nc -z -w 3 1.1.1.1 53 >/dev/null 2>&1; then outbound='TCP 1.1.1.1:53'
+elif ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1; then outbound='ICMP 8.8.8.8'
+elif nc -z -w 3 8.8.8.8 53 >/dev/null 2>&1; then outbound='TCP 8.8.8.8:53'
+elif ping -c 1 -W 3 223.5.5.5 >/dev/null 2>&1; then outbound='ICMP 223.5.5.5'
+elif curl -sS --connect-timeout 3 -o /dev/null https://1.1.1.1 >/dev/null 2>&1; then outbound='HTTPS 1.1.1.1'
+fi
 if [ -n "$outbound" ]; then
   printf 'OUTBOUND_OK=1\nOUTBOUND_DETAIL=%s\n' "$outbound"
 else
@@ -228,7 +216,7 @@ async function checkRemote(
   const outbound = fields?.[router ? "WAN_OK" : "OUTBOUND_OK"] === "1";
   // Only copy known probe descriptions. Remote banners and diagnostics are untrusted.
   const description = fields?.[router ? "WAN_DETAIL" : "OUTBOUND_DETAIL"];
-  const known = DEFAULT_INTERNET_ENDPOINTS.some(({ host, port }) =>
+  const known = description === "HTTPS 1.1.1.1" || DEFAULT_INTERNET_ENDPOINTS.some(({ host, port }) =>
     description === `ICMP ${host}` || description === `TCP ${host}:${port}`);
   const via = known ? ` (${description})` : "";
   const outboundDetail = !fields ? sshFailure : {
@@ -254,9 +242,10 @@ export async function verifyPostTuningConnectivity(
   options: PostTuningVerifyOptions
 ): Promise<ConnectivityVerificationReport> {
   const { mode, routerConn, vpsConn } = options;
-  const timeoutMs = validateTimeoutMs(options.timeoutMs ?? 5000);
+  const timeoutMs = validateTimeoutMs(options.timeoutMs ?? 15000);
+  const localTimeoutMs = Math.min(timeoutMs, 5000);
   const [local, router, vps] = await Promise.all([
-    checkLocalInternet(options, timeoutMs),
+    checkLocalInternet(options, localTimeoutMs),
     mode !== "vps-only" && routerConn ? checkRemote("router", routerConn, options, timeoutMs) : [],
     mode !== "router-only" && vpsConn ? checkRemote("vps", vpsConn, options, timeoutMs) : []
   ]);

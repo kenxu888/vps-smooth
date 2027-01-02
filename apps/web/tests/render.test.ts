@@ -29,7 +29,7 @@ describe("workbench rendering", () => {
     expect(s.theme).toBe("light");
     expect(s.locale).toBe("zh");
     const html = render(s);
-    for (const text of ["v1.0.1", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
+    for (const text of ["v1.0.2", "本地离线模式", "链路体检", "SSH 丝滑配置", "双端优调", "多节点横评",
       "调优对比", "预设模拟", "导入 probe.json", "优选协议栈", "P50 / P95 延迟", "抖动 / 丢包",
       "有效 MTU / BDP", "延迟", "稳定性", "MTU", "OCI 适配", "SSH", "安全", "SSH Banner", "PMTU"]) {
       expect(html.includes(text), text).toBe(true);
@@ -479,6 +479,16 @@ describe("device login and telemetry", () => {
     s.locale = "en";
     expect(render(s)).toContain("Flow Offloading");
     expect(render(s)).toContain("2.5 Gbps (2500 Mbps) · Full duplex");
+
+    const vmRouter = { ...router, linkSpeedMbps: undefined, linkDuplex: undefined, nicDriver: "virtio_net" };
+    const sVm = connected("router-only");
+    sVm.snapshot = vmRouter;
+    sVm.connStatus.router = { state: "connected", target: sVm.router.host + ":22" };
+    expect(render(sVm)).toContain("虚拟网卡（宿主机动态分配）");
+    sVm.locale = "en";
+    expect(render(sVm)).toContain("Virtual NIC (host-managed speed)");
+    sVm.snapshot = { ...vmRouter, nicDriver: "r8169" };
+    expect(render(sVm)).not.toContain("Virtual NIC");
   });
 
   it.each([
@@ -634,7 +644,7 @@ describe("mode-aware workbench", () => {
       expect(html).not.toContain("data-device=");
       if (mode !== "vps-only") {
         expect(html).toContain(`data-router-profile="${profile.id}" aria-pressed="true"`);
-        for (const label of ["OpenWrt ARM 旁路由 N1", "OpenWrt x86 软路由", "Linux 网关"]) expect(html).toContain(label);
+        for (const label of ["OpenWrt 旁路由（ARM / x86 / 虚拟机）", "OpenWrt x86 软路由", "Linux 网关"]) expect(html).toContain(label);
         expect(tuningPlan(s).router!.profile.id).toBe(profile.id);
         expect(tuningPlan(s).router!.uciChanges.length > 0).toBe(profile.osFamily === "openwrt");
       }

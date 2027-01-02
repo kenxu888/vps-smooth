@@ -36,7 +36,7 @@ describe("VPS verification", () => {
     const runSsh = vi.fn(async () => sshResult(stdout));
     const report = await verifyPostTuningConnectivity({ ...defaults, mode: "vps-only", runSsh });
     expect(runSsh).toHaveBeenCalledExactlyOnceWith(vpsConn, "sh -s", {
-      stdin: VPS_CONNECTIVITY_CHECK_SCRIPT, timeoutMs: 5000, runner: undefined
+      stdin: VPS_CONNECTIVITY_CHECK_SCRIPT, timeoutMs: 15000, runner: undefined
     });
     expect(report).toMatchObject({
       intranetPassed: internal, internetPassed: outbound, allPassed: internal && outbound,
@@ -54,6 +54,16 @@ describe("VPS verification", () => {
     });
     expect(report).toMatchObject({ intranetPassed: false, internetPassed: false, allPassed: false });
     expect(report.checks.map(check => check.passed)).toEqual([true, false, false]);
+  });
+
+  it("recognizes HTTPS 1.1.1.1 fallback descriptions in VPS verification reports", async () => {
+    const report = await verifyPostTuningConnectivity({
+      ...defaults, mode: "vps-only",
+      runSsh: async () => sshResult("SSH_OK=1\nINTERNAL_OK=1\nOUTBOUND_OK=1\nOUTBOUND_DETAIL=HTTPS 1.1.1.1\n")
+    });
+    expect(report.allPassed).toBe(true);
+    expect(report.checks[2]?.detail).toContain("HTTPS 1.1.1.1");
+    expect(report.checks[2]?.detailZh).toContain("HTTPS 1.1.1.1");
   });
 });
 
@@ -323,6 +333,8 @@ ping() { [ "$*" = "-c 1 -W 3 8.8.8.8" ]; }
       .toMatchObject({ INTERNAL_OK: "1", OUTBOUND_OK: "0" });
     expect(execute(VPS_CONNECTIVITY_CHECK_SCRIPT, "ip() { echo 'default via 192.168.1.1'; }"))
       .toMatchObject({ INTERNAL_OK: "1", DEFAULT_ROUTE_OK: "1" });
+    expect(execute(VPS_CONNECTIVITY_CHECK_SCRIPT, "ping() { [ \"$*\" = \"-c 1 -W 3 1.1.1.1\" ] && return 0; echo 'SHOULD_NOT_RUN'; return 1; }"))
+      .toMatchObject({ OUTBOUND_OK: "1", OUTBOUND_DETAIL: "ICMP 1.1.1.1" });
     expect(execute(VPS_CONNECTIVITY_CHECK_SCRIPT, "")).toMatchObject({ INTERNAL_OK: "0", OUTBOUND_OK: "0" });
   }, 20_000);
 });

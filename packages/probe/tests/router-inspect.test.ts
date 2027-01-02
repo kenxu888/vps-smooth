@@ -260,6 +260,22 @@ it.skipIf(!hasSh)("reads the first up physical br-lan member and overlay with PO
   });
 }, 20_000);
 
+it.skipIf(!hasSh)("detects per-zone OpenWrt mtu_fix when firewall defaults omit it", async () => {
+  const stdout = await runFixture(ROUTER_INSPECT_SCRIPT, routerFiles, routerStubs + `
+uci() {
+  case "$3" in
+    'firewall.@defaults[0].mtu_fix') return 1 ;;
+    'firewall.@zone[0].mtu_fix') echo 0 ;;
+    'firewall.@zone[1].mtu_fix') echo 1 ;;
+    *.hostname) echo zspace-wrt ;;
+    network.lan.device) echo br-lan ;;
+    *) return 1 ;;
+  esac
+}
+`);
+  expect(parseRouterSnapshot(stdout)).toMatchObject({ hostname: "zspace-wrt", mtuFixEnabled: true });
+}, 20_000);
+
 it.skipIf(!hasSh)("uses a routed WAN, LAN address fallback and device-tree model with POSIX sh", async () => {
   const stdout = await runFixture(ROUTER_INSPECT_SCRIPT, {
     ...routerFiles, "tmp/sysinfo/model": "", "proc/net/route": "eth1 00000000 016433C6\n",

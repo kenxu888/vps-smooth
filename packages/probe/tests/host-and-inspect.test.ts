@@ -19,10 +19,10 @@ describe("host orchestration", () => {
       try {
         const options = { host: "Test.invalid", port: v4.port, label: "test", lookup, count: 2, intervalMs: 0 };
         const report = await probeHost(options);
-        expect(PROBE_VERSION).toBe("1.0.1");
+        expect(PROBE_VERSION).toBe("1.0.2");
         expect(lookup).toHaveBeenCalledWith("test.invalid", { all: true, verbatim: true });
         expect(report).toMatchObject({
-          host: "test.invalid", port: v4.port, version: "1.0.1", label: "test",
+          host: "test.invalid", port: v4.port, version: "1.0.2", label: "test",
           ipv4: { address: local, received: 2 }, ipv6: { address: "::1", received: 2 }
         });
         expect(new Date(report.timestamp).toISOString()).toBe(report.timestamp);
@@ -235,7 +235,7 @@ describe("read-only SSH calibration", () => {
   it("uses one static read-only script with no metadata requests", () => {
     expect(REMOTE_INSPECT_SCRIPT).not.toMatch(/[\r\n]|\b(sudo|curl|wget|tee|sed|sysctl -w)\b|iptables -[AIDF]/);
     for (const command of [
-      "uname -m", "uname -r", "/proc/meminfo", "swapon --show --bytes --noheadings", "df -Pk /",
+      "uname -m", "uname -r", "/proc/meminfo", "swapon --show=SIZE --bytes --noheadings", "df -Pk /",
       "sysctl -n", "iptables -S INPUT", "sshd -T", "journalctl --disk-usage", "chassis_asset_tag"
     ]) expect(REMOTE_INSPECT_SCRIPT).toContain(command);
     for (const line of amd.split("\n")) {
@@ -319,6 +319,22 @@ it.skipIf(!hasSh)("executes the one-line VPS command with POSIX sh", async () =>
     ipv6Addr: "2001:db8::7", gatewayIp: "192.0.2.1", firewallBackend: "ufw", sshDaemon: "openssh", sshPort: 22
   });
 });
+
+it.skipIf(!hasSh)("reads numeric swapon sizes and falls back to /proc/meminfo when swapon returns non-numeric columns", async () => {
+  const numericOut = await runFixture(
+    REMOTE_INSPECT_SCRIPT,
+    { ...vpsFiles, "proc/meminfo": "MemTotal: 2097152 kB\nMemAvailable: 1572864 kB\nSwapTotal: 1049576 kB\nSwapFree: 1009980 kB\n" },
+    vpsStubs + "\nswapon() { printf '1074765824\\n'; }\n"
+  );
+  expect(parseRemoteSnapshot(numericOut)).toMatchObject({ swapMb: 1025, swapUsedMb: 39 });
+
+  const multiColOut = await runFixture(
+    REMOTE_INSPECT_SCRIPT,
+    { ...vpsFiles, "proc/meminfo": "MemTotal: 2097152 kB\nMemAvailable: 1572864 kB\nSwapTotal: 1049576 kB\nSwapFree: 1009980 kB\n" },
+    vpsStubs + "\nswapon() { printf '/dev/vda3 partition 1074765824 39591936 -2\\n'; }\n"
+  );
+  expect(parseRemoteSnapshot(multiColOut)).toMatchObject({ swapMb: 1025, swapUsedMb: 39 });
+}, 15000);
 
 it.skipIf(!hasSh)("uses VPS fallbacks and suppresses unknown speeds in raw shell output", async () => {
   for (const speed of [-1, 0, 65535, 80000, 100000]) {

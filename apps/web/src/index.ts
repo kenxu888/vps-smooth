@@ -5,16 +5,16 @@ import {
 import { auditResults, findingResults } from "./audit.js";
 import { artifact, highlight, viewer } from "./config.js";
 import { modeText, render } from "./render.js";
-import { simulateTuning } from "./plans.js";
+import { devices, simulateTuning } from "./plans.js";
 import { runTuning, type Passwords } from "./tuning.js";
 import { parseBootstrap, readReports } from "./reports.js";
 import {
-  chooseRank, connecting, createState, currentPlan, loadReports, runLocal, selectNode, selectPreset,
+  ApiError, chooseRank, connecting, createState, currentPlan, loadReports, runLocal, selectNode, selectPreset,
   resetConnection, setProfile, simulate, stripSurroundingQuotes,
   type AuthMode, type Device, type Operation, type Tab, type TuningAction, type View
 } from "./state.js";
 import { deliveryWarning, translate } from "./ui.js";
-import { connectionActions, routerAudit } from "./workbench.js";
+import { connectionActions, loginError, routerAudit } from "./workbench.js";
 
 export { WEB_VERSION } from "./render.js";
 
@@ -32,16 +32,21 @@ function mount(root: HTMLElement) {
   const s = createState(local);
   const passwords: Passwords = {};
   let opener = "";
+  function clearPasswordField(device: Device, keep?: HTMLInputElement) {
+    const input = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
+    if (input && input !== keep) input.value = input.placeholder = "";
+  }
   function clearPasswordFields(keep?: HTMLInputElement) {
-    for (const device of ["vps", "router"]) {
-      const input = root.querySelector<HTMLInputElement>(`[data-password="${device}"]`);
-      if (input && input !== keep) input.value = input.placeholder = "";
-    }
+    clearPasswordField("vps", keep);
+    clearPasswordField("router", keep);
+  }
+  function clearPassword(device: Device) {
+    delete passwords[device];
+    clearPasswordField(device);
   }
   function clearPasswords() {
-    delete passwords.vps;
-    delete passwords.router;
-    clearPasswordFields();
+    clearPassword("vps");
+    clearPassword("router");
   }
   if (local) window.addEventListener("pagehide", clearPasswords);
   let timer: number;
@@ -116,7 +121,7 @@ function mount(root: HTMLElement) {
       if (s.busy || s.preview || s.showResult || s.showHelp) return;
       if (destination === "before" || destination === "after") s[destination] = reports[0]!;
       else {
-        clearPasswords();
+        clearPassword("vps");
         loadReports(s, reports, "import");
       }
       draw();
@@ -130,7 +135,7 @@ function mount(root: HTMLElement) {
     if (connecting(s)) return notify("请等待设备登录完成。", "Wait for the device login to finish.");
     const invalid = root.querySelector<HTMLInputElement>("input:invalid");
     if (invalid) return invalid.reportValidity();
-    if (op === "probe-many") clearPasswords();
+    if (op === "probe-many") clearPassword("vps");
     try {
       const task = runLocal(s, op);
       draw();
@@ -179,7 +184,9 @@ function mount(root: HTMLElement) {
         }
         return;
       }
-      if (action === "rollback") clearPasswords();
+      if (action === "rollback") {
+        for (const d of devices(s.mode)) clearPassword(d);
+      }
       const messages: Partial<Record<TuningAction, string>> = {
         measure: t("实测完成", "Probe complete"),
         "apply-ssh-config": t("已写入本机 ~/.ssh/config", "Updated ~/.ssh/config"),
@@ -188,12 +195,26 @@ function mount(root: HTMLElement) {
       };
       const message = messages[action];
       if (message) notify(message);
-    } catch {
+    } catch (err) {
       if (resetDevice) {
         notify("旧指纹清理失败，请检查本机 CLI 版本及 known_hosts 文件权限。",
           "Could not reset the host key. Check the local CLI version and known_hosts permissions.");
       } else if (picking) {
         notify("无法打开文件选择器，请手动填写本机私钥完整路径。", "File picker unavailable. Enter the full local key path.");
+      } else if (err instanceof Error && err.message === "Missing password") {
+        notify("密码未输入或已清空，请在设备卡片重新输入密码后再试。",
+          "Password missing. Enter the password in the device card and try again.");
+      } else if (err instanceof Error && err.message === "Missing key path") {
+        notify("请先填写或点击「浏览…」选择本机私钥完整路径。",
+          "Enter or browse for a local private key path first.");
+      } else if (err instanceof TypeError && err.message.startsWith("Invalid SSH ")) {
+        notify("请先填写有效的 IP / 主机名和用户名。",
+          "Enter a valid IP / hostname and username first.");
+      } else if (err instanceof ApiError && err.errorCode) {
+        notify(loginError(t, err.errorCode));
+      } else if (err instanceof TypeError) {
+        notify("无法连接本机工作台服务，请确认启动终端窗口未关闭。",
+          "Cannot reach the local workbench service. Keep the launcher terminal open.");
       } else if (action === "confirm" || action === "rollback") {
         notify("未能确认操作结果，请检查远端状态并重新实测。", "Could not verify completion. Check the devices and probe again.");
       } else notify("操作未完成，请检查连接、端口和本机 CLI 版本。", "Operation incomplete. Check connection details, ports and the local CLI version.");
@@ -210,7 +231,6 @@ function mount(root: HTMLElement) {
     if (!button || button.disabled || s.busy) return;
     const { view, os, profile, tab, action, mode, routerProfile, auth } = button.dataset;
     if (mode && mode !== s.mode) {
-      clearPasswords();
       s.mode = mode as TuningMode;
       s.tab = mode === "router-only" ? "routerApplyScript" : "applyScript";
     }
@@ -238,7 +258,7 @@ function mount(root: HTMLElement) {
         break;
       case "theme": s.theme = s.theme === "light" ? "dark" : "light"; break;
       case "locale": s.locale = s.locale === "zh" ? "en" : "zh"; break;
-      case "reset": clearPasswords(); selectPreset(s, s.preset || createState().preset); break;
+      case "reset": clearPassword("vps"); selectPreset(s, s.preset || createState().preset); break;
       case "reset-diff": {
         const defaults = createState();
         s.result = undefined;
@@ -296,7 +316,7 @@ function mount(root: HTMLElement) {
       }
       default:
         if (action?.startsWith("choose-")) {
-          clearPasswords();
+          clearPassword("vps");
           chooseRank(s, Number(action.slice(7)));
         }
     }
@@ -343,10 +363,10 @@ function mount(root: HTMLElement) {
     const input = event.target;
     if (input instanceof HTMLSelectElement) {
       switch (input.name) {
-        case "preset": clearPasswords(); selectPreset(s, input.value); break;
+        case "preset": clearPassword("vps"); selectPreset(s, input.value); break;
         case "routerProfile": s.routerProfile = input.value as RouterProfileId; break;
         case "profile": setProfile(s, input.value as VpsProfileId); break;
-        case "node": clearPasswords(); selectNode(s, Number(input.value)); break;
+        case "node": clearPassword("vps"); selectNode(s, Number(input.value)); break;
         case "severity": s.severity = input.value; break;
       }
       draw();

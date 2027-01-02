@@ -1,4 +1,4 @@
-# VPS Smooth v1.0.1 保姆级使用指南
+# VPS Smooth v1.0.2 保姆级使用指南
 
 > 零运行时依赖 · Xshell 式直连实测 · VPS + OpenWrt/ImmortalWrt 旁软路由双向一键优调 · **内/外网双检通过才交付，异常自动回滚**
 

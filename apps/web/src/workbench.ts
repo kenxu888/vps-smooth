@@ -17,7 +17,7 @@ export function connectionActions(s: State, device: Device, t: T) {
     ${button("connect-" + device, label, connected ? "reset" : "terminal", connected ? "" : "primary", state === "connecting")}`;
 }
 
-function loginError(t: T, code?: SshErrorCode) {
+export function loginError(t: T, code?: SshErrorCode) {
   switch (code) {
     case "host-key-changed":
       return t("远端主机 SSH 指纹已变更（路由器重刷固件或 VPS 重装系统后常见），本机 known_hosts 拒绝连接。",
@@ -140,7 +140,7 @@ export function workbench(s: State, t: T) {
 }
 
 const names = {
-  "openwrt-arm-side": ["OpenWrt ARM 旁路由 N1", "OpenWrt ARM side router N1"],
+  "openwrt-arm-side": ["OpenWrt 旁路由（ARM / x86 / 虚拟机）", "OpenWrt side router (ARM / x86 / VM)"],
   "openwrt-x86-main": ["OpenWrt x86 软路由", "OpenWrt x86 router"],
   "linux-gateway": ["Linux 网关", "Linux gateway"]
 } as const;

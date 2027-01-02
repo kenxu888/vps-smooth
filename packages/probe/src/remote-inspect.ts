@@ -15,8 +15,8 @@ export const REMOTE_INSPECT_SCRIPT = [
   `model=$(cpu_from_proc)`,
   `if [ -z "$model" ]; then model=$(board_model /proc/device-tree/model); fi`,
   String.raw`printf 'CPU_MODEL=%s\n' "$model"`,
-  `if sizes=$(swapon --show --bytes --noheadings --output SIZE 2>/dev/null); then ` +
-    `printf '%s\\n' "$sizes" | awk '{n+=$1} END {printf "SWAP_MB=%.0f\\n",n/1048576}'; ` +
+  `if sizes=$(swapon --show=SIZE --bytes --noheadings 2>/dev/null) && ` +
+    `printf '%s\\n' "$sizes" | awk 'NF {if ($1 !~ /^[0-9]+$/) {bad=1; exit 1} n+=$1; ok=1} END {if (bad || !ok) exit 1; printf "SWAP_MB=%.0f\\n",n/1048576}'; then :; ` +
     `else awk '/^SwapTotal:/ {printf "SWAP_MB=%.0f\\n",$2/1024}' /proc/meminfo; fi`,
   String.raw`df -Pk / | awk 'NR==2 {
     printf "DISK_TOTAL_GB=%.0f\nDISK_USED_PCT=%d\n",$2/1048576,$5;

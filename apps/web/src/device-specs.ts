@@ -17,8 +17,16 @@ function formatUptime(seconds: number | undefined, t: T) {
   ].filter(Boolean).join(" ");
 }
 
-function formatLinkSpeed({ linkSpeedMbps: speed, linkDuplex }: Snapshot, t: T, virtual: boolean) {
-  if (!speed) return virtual ? t("虚拟网卡（云平台动态分配）", "Virtual NIC (cloud-managed speed)") : missing;
+const virtualDrivers = /^(?:virtio|veth|vmxnet|hv_netvsc|ena|xen_netfront|gve)/i;
+
+function formatLinkSpeed({ linkSpeedMbps: speed, linkDuplex, nicDriver }: Snapshot, t: T, virtual: boolean) {
+  if (!speed) {
+    if (virtual) return t("虚拟网卡（云平台动态分配）", "Virtual NIC (cloud-managed speed)");
+    if (nicDriver && virtualDrivers.test(nicDriver)) {
+      return t("虚拟网卡（宿主机动态分配）", "Virtual NIC (host-managed speed)");
+    }
+    return missing;
+  }
   const rate = speed >= 1000 ? `${speed / 1000} Gbps (${speed} Mbps)` : `${speed} Mbps`;
   const duplex = linkDuplex === "full" ? t("全双工", "Full duplex")
     : linkDuplex === "half" ? t("半双工", "Half duplex") : "";
